@@ -65,6 +65,14 @@ fn connect() -> io::Result<TcpStream> {
 /// makes Windows Firewall ask about adb.exe, so it stays off until someone pairs that way.
 static SEARCH_NETWORK: AtomicBool = AtomicBool::new(false);
 static STARTING: Mutex<()> = Mutex::new(());
+/// adb's "burst mode": the phone sends without waiting for a reply to every piece. Without it each picture
+/// needs an extra round trip, which over Wi-Fi is most of the delay. adb uses it only if the phone can too.
+static BURST: AtomicBool = AtomicBool::new(true);
+
+/// For phones that can't cope with burst mode. Returns false if it was already off.
+pub fn stop_using_burst() -> bool {
+    BURST.swap(false, Ordering::Relaxed)
+}
 
 pub fn set_search_network(on: bool) {
     SEARCH_NETWORK.store(on, Ordering::Relaxed);
@@ -97,6 +105,7 @@ pub fn ensure_server() -> io::Result<bool> {
     let status = Command::new(dir.join("adb.exe"))
         .arg("start-server")
         .env("ADB_MDNS", if SEARCH_NETWORK.load(Ordering::Relaxed) { "1" } else { "0" })
+        .env("ADB_BURST_MODE", if BURST.load(Ordering::Relaxed) { "1" } else { "0" })
         .creation_flags(CREATE_NO_WINDOW)
         .status()?;
     connect().map_err(|e| err(format!("adb did not start ({status}): {e}")))?;
@@ -166,16 +175,65 @@ pub fn exec(serial: &str, cmd: &str) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Copies data to a file on the phone. `progress` receives the number of bytes sent so far.
-pub fn push(serial: &str, mut data: impl Read, remote: &str, mut progress: impl FnMut(u64)) -> io::Result<()> {
+fn packet(s: &mut TcpStream, id: &[u8; 4], n: u32, body: &[u8]) -> io::Result<()> {
+    let mut b = Vec::with_capacity(8 + body.len());
+    b.extend(id);
+    b.extend(n.to_le_bytes());
+    b.extend(body);
+    s.write_all(&b)
+}
+
+/// Whether something with this path is on the phone.
+pub fn exists(serial: &str, remote: &str) -> io::Result<bool> {
     let mut s = open(serial, "sync:")?;
-    let packet = |s: &mut TcpStream, id: &[u8; 4], n: u32, body: &[u8]| -> io::Result<()> {
-        let mut b = Vec::with_capacity(8 + body.len());
-        b.extend(id);
-        b.extend(n.to_le_bytes());
-        b.extend(body);
-        s.write_all(&b)
-    };
+    s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    packet(&mut s, b"STAT", remote.len() as u32, remote.as_bytes())?;
+    let mut reply = [0u8; 16]; // "STAT", mode, size, time
+    s.read_exact(&mut reply)?;
+    Ok(reply[4..8] != [0; 4])
+}
+
+/// Keeps a large file from crowding out taps, which share its connection. A byte sent after each piece comes
+/// back once that piece is through, so only a little is ever on its way.
+struct Pace {
+    echo: TcpStream,
+    on_the_way: usize,
+}
+
+impl Pace {
+    const PIECES: usize = 4;
+
+    fn new(serial: &str) -> Option<Pace> {
+        let echo = open(serial, "exec:cat").ok()?;
+        echo.set_read_timeout(Some(Duration::from_secs(20))).ok()?;
+        Some(Pace { echo, on_the_way: 0 })
+    }
+
+    fn step(&mut self) -> io::Result<()> {
+        self.echo.write_all(b".")?;
+        self.on_the_way += 1;
+        while self.on_the_way >= Self::PIECES {
+            let mut back = [0u8; Self::PIECES];
+            match self.echo.read(&mut back)? {
+                0 => return Err(io::ErrorKind::UnexpectedEof.into()),
+                n => self.on_the_way -= n.min(self.on_the_way),
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Copies data to a file on the phone, creating folders as needed. `progress` receives the number of bytes
+/// sent so far. A `gentle` copy leaves room for taps and the picture.
+pub fn push(
+    serial: &str,
+    mut data: impl Read,
+    remote: &str,
+    gentle: bool,
+    mut progress: impl FnMut(u64),
+) -> io::Result<()> {
+    let mut pace = if gentle { Pace::new(serial) } else { None };
+    let mut s = open(serial, "sync:")?;
     let target = format!("{remote},{}", 0o100644);
     packet(&mut s, b"SEND", target.len() as u32, target.as_bytes())?;
     let mut buf = vec![0u8; 64 * 1024];
@@ -186,6 +244,9 @@ pub fn push(serial: &str, mut data: impl Read, remote: &str, mut progress: impl 
             break;
         }
         packet(&mut s, b"DATA", n as u32, &buf[..n])?;
+        if pace.as_mut().is_some_and(|p| p.step().is_err()) {
+            pace = None; // the copy itself still says whether it works
+        }
         total += n as u64;
         progress(total);
     }

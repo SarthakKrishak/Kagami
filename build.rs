@@ -1,6 +1,9 @@
 fn main() {
     // Lets the app start on PCs without the Visual C++ runtime installed.
     static_vcruntime::metabuild();
+    // Some editions of Windows come without this one. Loading it only when it is used lets the app say so.
+    println!("cargo:rustc-link-arg-bins=/DELAYLOAD:mfplat.dll");
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=assets/app.manifest");
     let mut res = winresource::WindowsResource::new();

@@ -26,6 +26,57 @@ struct Surface {
     content: Option<(IDCompositionSurface, u32, u32)>,
 }
 
+impl Surface {
+    /// `draw` works in 96-dpi units with the origin at the surface's top left.
+    fn paint(
+        &mut self,
+        dcomp: &IDCompositionDesktopDevice,
+        dwrite: &IDWriteFactory,
+        size: (u32, u32),
+        scale: f32,
+        draw: impl FnOnce(&ID2D1DeviceContext, &IDWriteFactory) -> Result<()>,
+    ) -> Result<()> {
+        unsafe {
+            if self.content.as_ref().is_none_or(|c| (c.1, c.2) != size) {
+                let surface = dcomp.CreateSurface(size.0, size.1, FORMAT, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
+                self.visual.SetContent(&surface)?;
+                self.content = Some((surface, size.0, size.1));
+            }
+            let surface = &self.content.as_ref().unwrap().0;
+            let mut at = POINT::default();
+            let dc: ID2D1DeviceContext = surface.BeginDraw(None, &mut at)?;
+            dc.SetDpi(96.0, 96.0);
+            dc.SetTransform(&Matrix3x2 {
+                M11: scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: scale,
+                M31: at.x as f32,
+                M32: at.y as f32,
+            });
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            dc.Clear(Some(&D2D1_COLOR_F::default()));
+            let result = draw(&dc, dwrite);
+            surface.EndDraw()?;
+            result
+        }
+    }
+
+    fn clear(&mut self) {
+        if self.content.take().is_some() {
+            unsafe {
+                let _ = self.visual.SetContent(None);
+            }
+        }
+    }
+}
+
+/// A second window drawn the same way: the menu.
+pub struct Popup {
+    _target: IDCompositionTarget,
+    surface: Surface,
+}
+
 struct Picture {
     texture: ID3D11Texture2D,
     y: ID3D11ShaderResourceView,
@@ -53,6 +104,8 @@ pub struct Gfx {
     pub dwrite: IDWriteFactory,
     dcomp: IDCompositionDesktopDevice,
     _target: IDCompositionTarget,
+    /// Black behind everything in full screen mode: a few pixels, stretched.
+    backdrop: Surface,
     body: Surface,
     bar: Surface,
     bar_effect: IDCompositionEffectGroup,
@@ -82,6 +135,12 @@ pub struct Gfx {
 unsafe impl Send for Gfx {}
 
 const FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
+const BACKDROP: u32 = 8;
+
+/// True when the graphics card was reset or its driver replaced: nothing can be drawn with this device any more.
+pub fn lost(e: &windows::core::Error) -> bool {
+    [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG].contains(&e.code())
+}
 
 /// Picks the low-power GPU, which on laptops is also the one wired to the screen.
 fn create_device() -> Result<ID3D11Device> {
@@ -131,7 +190,9 @@ impl Gfx {
             let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
             let root = dcomp.CreateVisual()?;
             let (body, video_visual, bar) = (dcomp.CreateVisual()?, dcomp.CreateVisual()?, dcomp.CreateVisual()?);
-            root.AddVisual(&body, false, None)?;
+            let backdrop = dcomp.CreateVisual()?;
+            root.AddVisual(&backdrop, false, None)?;
+            root.AddVisual(&body, true, &backdrop)?;
             root.AddVisual(&video_visual, true, &body)?;
             root.AddVisual(&bar, true, &video_visual)?;
             target.SetRoot(&root)?;
@@ -188,6 +249,7 @@ impl Gfx {
                 dwrite,
                 dcomp,
                 _target: target,
+                backdrop: Surface { visual: backdrop, content: None },
                 body: Surface { visual: body, content: None },
                 bar: Surface { visual: bar, content: None },
                 bar_effect,
@@ -218,7 +280,7 @@ impl Gfx {
         }
     }
 
-    /// Redraws a layer. `draw` works in 96-dpi units with the origin at the layer's top left.
+    /// Redraws a layer.
     pub fn paint(
         &mut self,
         layer: Layer,
@@ -229,31 +291,60 @@ impl Gfx {
     ) -> Result<()> {
         let s = if layer == Layer::Body { &mut self.body } else { &mut self.bar };
         unsafe {
-            if s.content.as_ref().is_none_or(|c| (c.1, c.2) != size) {
-                let surface = self.dcomp.CreateSurface(size.0, size.1, FORMAT, DXGI_ALPHA_MODE_PREMULTIPLIED)?;
-                s.visual.SetContent(&surface)?;
-                s.content = Some((surface, size.0, size.1));
-            }
             s.visual.SetOffsetX2(pos.0 as f32)?;
             s.visual.SetOffsetY2(pos.1 as f32)?;
-            let surface = &s.content.as_ref().unwrap().0;
-            let mut at = POINT::default();
-            let dc: ID2D1DeviceContext = surface.BeginDraw(None, &mut at)?;
-            dc.SetDpi(96.0, 96.0);
-            dc.SetTransform(&Matrix3x2 {
-                M11: scale,
-                M12: 0.0,
-                M21: 0.0,
-                M22: scale,
-                M31: at.x as f32,
-                M32: at.y as f32,
-            });
-            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            dc.Clear(Some(&D2D1_COLOR_F::default()));
-            let result = draw(&dc, &self.dwrite);
-            surface.EndDraw()?;
-            result
         }
+        s.paint(&self.dcomp, &self.dwrite, size, scale, draw)
+    }
+
+    pub fn hide_body(&mut self) {
+        self.body.clear();
+    }
+
+    /// Fills a window of the given size with black, or shows nothing.
+    pub fn set_backdrop(&mut self, size: Option<(i32, i32)>) -> Result<()> {
+        let Some((w, h)) = size else {
+            self.backdrop.clear();
+            return Ok(());
+        };
+        if self.backdrop.content.is_none() {
+            let black = D2D1_COLOR_F { a: 1.0, ..Default::default() };
+            self.backdrop.paint(&self.dcomp, &self.dwrite, (BACKDROP, BACKDROP), 1.0, |dc, _| {
+                unsafe { dc.Clear(Some(&black)) };
+                Ok(())
+            })?;
+        }
+        // One stretched pixel more on each side keeps the soft edge of the stretching out of view.
+        let (sx, sy) = (w as f32 / (BACKDROP - 2) as f32, h as f32 / (BACKDROP - 2) as f32);
+        unsafe { self.backdrop.visual.SetTransform2(&Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: -sx, M32: -sy }) }
+    }
+
+    /// Prepares another window for drawing. It fades in, which Windows' compositor does by itself.
+    pub fn popup(&self, hwnd: HWND) -> Result<Popup> {
+        unsafe {
+            let target = self.dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = self.dcomp.CreateVisual()?;
+            let (effect, a) = (self.dcomp.CreateEffectGroup()?, self.dcomp.CreateAnimation()?);
+            const SECONDS: f64 = 0.09;
+            a.AddCubic(0.0, 0.0, 1.0 / SECONDS as f32, 0.0, 0.0)?;
+            a.End(SECONDS, 1.0)?;
+            effect.SetOpacity(&a)?;
+            visual.SetEffect(&effect)?;
+            target.SetRoot(&visual)?;
+            Ok(Popup { _target: target, surface: Surface { visual, content: None } })
+        }
+    }
+
+    pub fn paint_popup(
+        &mut self,
+        p: &mut Popup,
+        size: (u32, u32),
+        scale: f32,
+        draw: impl FnOnce(&ID2D1DeviceContext, &IDWriteFactory) -> Result<()>,
+    ) -> Result<()> {
+        p.surface.paint(&self.dcomp, &self.dwrite, size, scale, draw)?;
+        self.commit();
+        Ok(())
     }
 
     /// Fades the toolbar. The animation runs inside Windows' compositor, not in this process.

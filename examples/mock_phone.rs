@@ -1,7 +1,8 @@
 //! A pretend phone for testing without hardware. It speaks the adb server protocol on its own
 //! port, behaves like scrcpy-server 5.2, streams real H.264, and logs all input it receives.
 //!
-//!   cargo run --example mock_phone -- <port> <log file> [still|moving] [unauthorized] [unplugged] [clip] [notaps]
+//!   cargo run --example mock_phone -- <port> <log file> [still|moving] [unauthorized] [unplugged] [clip] [notaps] [slow]
+//!       [noencoder] [nopicture] [garbage] [upright]
 //!
 //! Then start Kagami with ANDROID_ADB_SERVER_PORT=<port>.
 
@@ -39,6 +40,16 @@ struct Phone {
     /// Refuse touches like phones that need a second switch, and say so where the real server does.
     notaps: AtomicBool,
     console: Mutex<Option<TcpStream>>,
+    /// Deliver pictures at half the needed speed unless the lowest quality is asked for.
+    slow: AtomicBool,
+    /// Only the encoder Android itself brings along works.
+    noencoder: AtomicBool,
+    /// Send no picture unless less is asked of the encoder.
+    nopicture: AtomicBool,
+    /// Send one picture no decoder understands, the first time.
+    garbage: AtomicBool,
+    /// Show an app that doesn't turn.
+    upright: AtomicBool,
     /// Switched to Wi-Fi with "tcpip:5555"; then also listed under its network address once connected.
     tcpip: AtomicBool,
     on_wifi: AtomicBool,
@@ -110,9 +121,13 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
         s.write_all(b"OKAY")?;
         req = block(&mut s)?;
     }
-    if let Some(cmd) = req.strip_prefix("shell:CLASSPATH=") {
+    if let Some(at) = req.strip_prefix("shell:").and_then(|r| r.find("CLASSPATH=")) {
+        let cmd = &req[6 + at + 10..];
         s.write_all(b"OKAY")?;
-        p.log(format!("SERVER {cmd}"));
+        p.log(format!("SERVER {}{cmd}", if at > 0 { "(upright first) " } else { "" }));
+        if p.noencoder.load(Relaxed) && !cmd.contains("video_encoder=") {
+            return s.write_all(b"[server] ERROR: Could not open video encoder\r\n");
+        }
         let opts: HashMap<String, String> =
             cmd.split_whitespace().filter_map(|t| t.split_once('=')).map(|(a, b)| (a.into(), b.into())).collect();
         let scid = opts.get("scid").cloned().unwrap_or_default();
@@ -149,8 +164,34 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
         return sync(p, s);
     }
     s.write_all(b"OKAY")?;
+    if req.starts_with("exec:trap") {
+        // The rotation helper: 1 is wide, 0 is upright, and hanging up puts the phone's own setting back.
+        let turn = |wide: bool| {
+            if !p.upright.load(Relaxed) && p.landscape.swap(wide, Relaxed) != wide {
+                p.generation.fetch_add(1, Relaxed);
+            }
+        };
+        let mut b = [0; 2];
+        while s.read_exact(&mut b).is_ok() {
+            p.log(format!("TURN {}", b[0] as char));
+            turn(b[0] == b'1');
+        }
+        thread::sleep(Duration::from_secs(1));
+        p.log("TURN over");
+        turn(false);
+        return Ok(());
+    }
     p.log(format!("RUN {req}"));
     match req.as_str() {
+        "exec:cat" => {
+            let mut b = [0; 256];
+            loop {
+                match s.read(&mut b)? {
+                    0 => return Ok(()),
+                    n => s.write_all(&b[..n])?,
+                }
+            }
+        }
         "exec:screencap -p" => s.write_all(b"\x89PNG\r\n\x1a\nmock"),
         r if r.starts_with("shell:pm install") => s.write_all(b"Success\n"),
         r if r.starts_with("shell:ip ") => s.write_all(b"    inet 192.0.2.7/24 brd 192.0.2.255 scope global wlan0\n"),
@@ -173,6 +214,15 @@ fn sync(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
                 let mut b = vec![0; n];
                 s.read_exact(&mut b)?;
                 name = String::from_utf8_lossy(&b).into_owned();
+            }
+            // Names with "taken" in them exist already, until they get a number.
+            b"STAT" => {
+                let mut b = vec![0; n];
+                s.read_exact(&mut b)?;
+                let name = String::from_utf8_lossy(&b);
+                let mode: u32 = if name.contains("taken") && !name.contains("(1)") { 0o100644 } else { 0 };
+                p.log(format!("STAT {name}"));
+                s.write_all(&[&b"STAT"[..], &mode.to_le_bytes(), &[0; 8]].concat())?;
             }
             b"DATA" => {
                 assert!(n <= 65536, "adb limits sync packets to 64 KiB");
@@ -260,7 +310,13 @@ fn controls(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
             10 => p.log(format!("DISPLAY-POWER {}", take::<1>(&mut s)?[0])),
             11 => {
                 p.log("ROTATE");
-                p.landscape.fetch_xor(true, Relaxed);
+                if !p.upright.load(Relaxed) {
+                    p.landscape.fetch_xor(true, Relaxed);
+                    p.generation.fetch_add(1, Relaxed);
+                }
+            }
+            17 => {
+                p.log("RESET-VIDEO");
                 p.generation.fetch_add(1, Relaxed);
             }
             22 => p.log(format!("SCAN {}", text(&mut s)?)),
@@ -279,6 +335,10 @@ fn video(p: Arc<Phone>, mut s: TcpStream, opts: HashMap<String, String>) -> io::
     s.write_all(b"h264")?;
     let number = |k: &str, d: u32| opts.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
     let max = number("max_size", 2424);
+    if p.nopicture.load(Relaxed) && max > 1024 {
+        let _ = s.read(&mut [0; 1]);
+        return Ok(());
+    }
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         MFStartup(MF_VERSION, MFSTARTUP_LITE).unwrap();
@@ -300,6 +360,7 @@ fn video(p: Arc<Phone>, mut s: TcpStream, opts: HashMap<String, String>) -> io::
                 for (config, key, data) in encode(&encoder, &frame, n).map_err(io::Error::other)? {
                     let flags = if config { 1u64 << 62 } else { (n * 16_667) | if key { 1 << 61 } else { 0 } };
                     let mut b = flags.to_be_bytes().to_vec();
+                    let data = if !config && p.garbage.swap(false, Relaxed) { vec![0xff; 4000] } else { data };
                     b.extend((data.len() as u32).to_be_bytes());
                     b.extend(data);
                     s.write_all(&b)?;
@@ -313,7 +374,8 @@ fn video(p: Arc<Phone>, mut s: TcpStream, opts: HashMap<String, String>) -> io::
                     return Ok(());
                 }
             }
-            let next = Duration::from_micros(n * 16_667);
+            let slow = p.slow.load(Relaxed) && max > 1024;
+            let next = Duration::from_micros(n * 16_667 * if slow { 2 } else { 1 });
             thread::sleep(next.saturating_sub(begin.elapsed()).max(Duration::from_millis(1)));
         }
     }
@@ -448,6 +510,11 @@ fn main() {
     p.finger[0].store(u32::MAX, Relaxed);
     *p.log.lock().unwrap() = args.get(1).map(|f| File::create(f).unwrap());
     p.clip.store(args.iter().any(|a| a == "clip"), Relaxed);
+    p.slow.store(args.iter().any(|a| a == "slow"), Relaxed);
+    p.noencoder.store(args.iter().any(|a| a == "noencoder"), Relaxed);
+    p.nopicture.store(args.iter().any(|a| a == "nopicture"), Relaxed);
+    p.garbage.store(args.iter().any(|a| a == "garbage"), Relaxed);
+    p.upright.store(args.iter().any(|a| a == "upright"), Relaxed);
     p.notaps.store(args.iter().any(|a| a == "notaps"), Relaxed);
     p.moving.store(!args.iter().any(|a| a == "still"), Relaxed);
     // The user taps "Allow", or plugs the phone in, after a few seconds.

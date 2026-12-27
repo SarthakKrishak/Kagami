@@ -1,10 +1,10 @@
 # Kagami
 
 Use your Android phone from a phone-shaped window on Windows: see the screen, tap, type, hear
-audio, copy and paste, and drop files onto it. Works over USB or Wi-Fi. Free, with no account,
+audio, copy and paste, and drop files onto it. Full screen shows nothing but the phone's picture. Works over USB or Wi-Fi. Free, with no account,
 no ads and no cloud: the picture, sound and files stay between the PC and the phone. *Kagami* is Japanese for "mirror".
 
-**Version 1.0.** So far it has only been tested with a simulated phone on Windows 11.
+**Version 1.2.** So far it has been tested with one real phone (Android 17, over Wi-Fi) and a simulated one, on Windows 11.
 
 ## First-time setup on the phone
 
@@ -29,16 +29,30 @@ Windows Firewall asks about `adb.exe` the first time: allow it.
 | Wheel or two-finger scroll | Scroll |
 | Ctrl + wheel, or touchpad pinch | Zoom |
 | Right-click, Esc | Back |
+| F11 or Alt+Enter, Esc to leave | Full screen: only the phone's picture |
+| Ctrl+Shift+R | Turn sideways or upright |
+| F10 | Menu |
 | Middle-click, Ctrl+1 | Home |
 | Ctrl+2 / Ctrl+3 | Recent apps / notifications |
 | Ctrl+C / X / V | Copy, cut, paste between PC and phone |
 | Ctrl+Up / Down | Volume |
 | Ctrl+plus / minus / 0 | Window size |
 | Ctrl+Shift+S | Screenshot, saved in Pictures\Kagami |
-| Drop a file / an .apk | Copied to Downloads / installed |
+| Drop files or folders, the toolbar's send button, or Ctrl+Shift+O | Copied to Downloads; an .apk is installed |
+| Ctrl+V after copying files or a picture | Copied to Downloads |
 
 Move the window by the phone's frame, and resize it from the frame's corners. The toolbar appears
 when the mouse is above the phone. The keys on the right edge are power and volume.
+
+**Full screen** hides everything but the phone's picture. Move the mouse to the top edge for the toolbar.
+
+**Rotate** works even if auto-rotate is off on the phone. The phone's own setting comes back when you turn it upright
+again or close Kagami. Some screens, such as many home screens, always stay upright; Kagami says so.
+
+**The ⋯ menu** has picture quality, sound, *Keep phone's screen dark*, *Keep window on top*, and the Wi-Fi settings.
+
+Nothing on the phone is overwritten: a second `photo.jpg` becomes `photo (1).jpg`. The menu can also show the phone's
+Downloads, or open a web link you copied on the PC.
 
 Text copied on the PC is offered to the phone when you switch to the window, and text copied on the
 phone goes to the PC. Text that a password manager marks as private is only sent if you press Ctrl+V.
@@ -51,6 +65,28 @@ phone goes to the PC. Text that a password manager marks as private is only sent
 - The app goes online only to read [latest.txt](website/latest.txt) from its website and, if you click **Update now**, to
   download the new version. Turn that off with **Tell me about new versions** in the menu.
 - **Switch to Wi-Fi** uses adb's older network mode, which isn't encrypted. Use it only on a network you trust.
+
+## Speed
+
+A cable responds fastest. Over Wi-Fi, use the 5 GHz band and stay near the router. If the connection can't keep up,
+Kagami lowers the picture quality until you reconnect; you can also set **Picture** to **Light** in the menu.
+
+Kagami starts adb in its *burst mode*, where the phone sends without waiting for a reply to every piece. On the phone
+tested, that cut the slowest 1% of pictures over Wi-Fi from about 670 ms late to about 30 ms. If a phone can't connect
+that way, Kagami goes back to the normal mode by itself. `log.txt` in `%APPDATA%\Kagami` shows how late pictures arrive.
+
+Nothing is decoded while the window is minimized.
+
+## Phones that need special treatment
+
+Kagami should work with any phone from Android 5 up, but phones differ. It handles these cases by itself:
+
+- The phone's video encoder fails or sends nothing: Kagami asks for a smaller picture at 30 frames per second, and if
+  that fails too, for Android's own software encoder. It remembers what worked.
+- The PC's graphics card can't decode the picture: Kagami uses the processor instead.
+- Windows has no media parts ("N" editions): Kagami says which free Windows feature to add.
+
+If a phone still doesn't work, `%APPDATA%\Kagami\log.txt` shows why.
 
 ## Limits
 
@@ -77,7 +113,7 @@ update the site: on Vercel, the project uses this repository with `website` as i
 
 ### Releasing a new version
 
-1. Raise `version` in `Cargo.toml`, for example to `1.1.0`.
+1. Raise `version` in `Cargo.toml`, for example to `1.3.0`.
 2. Run `.\build.ps1`. It also updates the version, size and checksum on the website.
 3. Commit and push. Once the website is updated, running copies of Kagami offer the new version within 12 hours, or the
    next time they start.

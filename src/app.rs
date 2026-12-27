@@ -3,13 +3,15 @@
 use crate::adb::Device;
 use crate::config::{Config, Quality};
 use crate::control::*;
-use crate::gfx::{Gfx, Layer};
+use crate::gfx::{self, Gfx, Layer, Popup};
 use crate::layout::{Hit, Layout, MIN_LONG};
+use crate::menu::{self, Entry, Menu, Row};
 use crate::session::*;
 use crate::ui::{paint_bar, paint_body, BarState, Card};
 use crate::update::{self, Stage};
 use crate::{adb, clipboard, decoder, keymap, log};
 use std::cell::RefCell;
+use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,9 +19,11 @@ use std::time::Instant;
 use windows::core::{w, HSTRING, PCSTR, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -27,13 +31,19 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: PCWSTR = w!("KagamiWindow");
+const MENU_CLASS: PCWSTR = w!("KagamiMenu");
 const TITLE: PCWSTR = w!("Kagami");
+
+/// Opens the file picker. Handled outside the app, because the picker runs its own message loop.
+const WM_PICK: u32 = WM_APP + 2;
 
 const TIMER_TOAST: usize = 1;
 const TIMER_PINCH: usize = 2;
 const TIMER_BAR: usize = 3;
 const TIMER_RETRY: usize = 4;
 const TIMER_UPDATE: usize = 5;
+const TIMER_CURSOR: usize = 6;
+const TIMER_TURN: usize = 7;
 const UPDATE_EVERY: u32 = 12 * 60 * 60 * 1000;
 
 thread_local! {
@@ -44,13 +54,14 @@ enum Reply {
     /// Let Windows handle it. Also used when Windows is about to run its own message loop.
     Default,
     Done(isize),
-    Menu,
 }
 
 /// Where the window stays put when its size changes.
 #[derive(Clone, Copy)]
 enum Keep {
     Center,
+    /// The top left corner goes here.
+    At(i32, i32),
     /// The corner opposite the one being dragged.
     Opposite { right: bool, bottom: bool },
 }
@@ -70,6 +81,17 @@ impl Pinch {
     }
 }
 
+struct OpenMenu {
+    hwnd: HWND,
+    popup: Popup,
+    menu: Menu,
+    /// Pixels per unit of the menu; less than the window's on a screen too low for the whole menu.
+    scale: f32,
+    /// The corner it hangs from, on the screen: its top right one, or its top left one.
+    corner: (i32, i32),
+    right: bool,
+}
+
 struct App {
     hwnd: HWND,
     mail: Mailbox,
@@ -77,6 +99,11 @@ struct App {
     cfg: Config,
     layout: Layout,
     card: Option<Card>,
+    /// Where the window's middle belongs. After turning at the edge of the screen, it goes back there.
+    center: Option<(i32, i32)>,
+    full: bool,
+    menu: Option<OpenMenu>,
+    started: Instant,
 
     devices: Vec<Device>,
     adb_ready: bool,
@@ -86,15 +113,25 @@ struct App {
     next_id: u32,
     /// Size of the live video; None until the phone's picture is on its way.
     video: Option<(u32, u32)>,
+    /// Size of the last picture, which stays up while the stream restarts with other settings.
+    resuming: Option<(u32, u32)>,
     /// Phone the user picked, which wins over the automatic choice.
     chosen: Option<String>,
     paused_by_user: bool,
     failures: u32,
     failure: Option<String>,
+    /// Failures the phone itself reported, and how careful the current connection is with it.
+    strikes: u8,
+    careful: u8,
+    /// Picture quality for a connection that can't keep up with the one in the settings.
+    eased: Option<Quality>,
     pairing: Option<Pairing>,
     pairing_problem: Option<String>,
     /// Move the phone to Wi-Fi as soon as it is connected by cable.
     wifi_next: bool,
+    /// Keeps the phone turned, and the shape it was asked for: (wide, asked a second way).
+    turn: Option<Turn>,
+    turning: Option<(bool, bool)>,
     /// The phone refuses clicks: told once per phone, and whether that card is still open.
     blocked_told: bool,
     blocked: bool,
@@ -108,6 +145,9 @@ struct App {
     pressed: Hit,
     bar_hold: bool,
     toast: Option<String>,
+    /// In full screen mode, the mouse pointer goes away when it rests.
+    pointer_hidden: bool,
+    last_mouse: (i32, i32),
     touching: bool,
     last_touch: (i32, i32),
     last_move: Instant,
@@ -136,6 +176,14 @@ pub fn run() {
             return;
         }
         dark_menus();
+        if LoadLibraryW(w!("mfplat.dll")).is_err() {
+            let text = w!(
+                "Windows on this PC is missing the parts that play video. That is the case with its \"N\" editions.\n\n\
+                 In Settings, search for \"Optional features\", add the \"Media Feature Pack\" and restart. Then open Kagami again."
+            );
+            MessageBoxW(None, text, TITLE, MB_ICONINFORMATION);
+            return;
+        }
 
         let instance = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
         RegisterClassExW(&WNDCLASSEXW {
@@ -145,6 +193,14 @@ pub fn run() {
             hIcon: LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: CLASS,
+            ..Default::default()
+        });
+        RegisterClassExW(&WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(menu_proc),
+            hInstance: instance,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: MENU_CLASS,
             ..Default::default()
         });
         let hwnd = CreateWindowExW(
@@ -189,10 +245,13 @@ pub fn run() {
                 log!("starting the new version: {e}");
             }
         }
+        // Everything is closed and saved. A normal exit would still wait for a network request that is under way.
+        log!("closed");
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
     }
 }
 
-/// Makes the native menus follow the app's dark look, where Windows supports it.
+/// Makes Windows' own menus follow the app's dark look, where Windows supports it.
 unsafe fn dark_menus() {
     const FORCE_DARK: i32 = 2;
     if let Ok(lib) = LoadLibraryW(w!("uxtheme.dll")) {
@@ -208,39 +267,82 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         unsafe { PostQuitMessage(0) };
         return LRESULT(0);
     }
+    if msg == WM_PICK {
+        pick_files(hwnd);
+        return LRESULT(0);
+    }
     // The app is already borrowed when Windows calls back in the middle of one of our own calls
     // (for example while moving the window). Those messages need no handling of ours.
+    dispatch(hwnd, msg, wp, lp, App::handle)
+}
+
+extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    dispatch(hwnd, msg, wp, lp, App::handle_menu)
+}
+
+fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, f: fn(&mut App, u32, WPARAM, LPARAM) -> Reply) -> LRESULT {
     let reply = APP.with(|a| match a.try_borrow_mut() {
-        Ok(mut a) => a.as_mut().map_or(Reply::Default, |app| app.handle(msg, wp, lp)),
+        Ok(mut a) => a.as_mut().map_or(Reply::Default, |app| f(app, msg, wp, lp)),
         Err(_) => Reply::Default,
     });
     match reply {
         Reply::Default => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
         Reply::Done(v) => LRESULT(v),
-        Reply::Menu => {
-            run_menu(hwnd);
-            LRESULT(0)
-        }
     }
 }
 
-/// The menu runs its own message loop, so the app must not be borrowed while it is open.
-fn run_menu(hwnd: HWND) {
-    let menu = APP.with(|a| a.borrow().as_ref().map(App::build_menu));
-    let Some(Ok(menu)) = menu else { return };
-    unsafe {
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
-        let _ = SetForegroundWindow(hwnd);
-        let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, None, hwnd, None).0;
-        let _ = DestroyMenu(menu);
+/// Lets the user choose files to send. The picker runs its own message loop, so the app must not be borrowed.
+fn pick_files(hwnd: HWND) {
+    let ready = APP.with(|a| {
+        a.borrow_mut().as_mut().is_some_and(|app| {
+            if app.video.is_none() {
+                app.show_toast("Connect a phone first".into());
+            }
+            app.video.is_some()
+        })
+    });
+    if !ready {
+        return;
+    }
+    let choose = || -> windows::core::Result<Vec<PathBuf>> {
+        unsafe {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            d.SetOptions(d.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST)?;
+            d.SetTitle(w!("Send files to the phone"))?;
+            d.SetOkButtonLabel(w!("Send"))?;
+            d.Show(Some(hwnd))?;
+            let items = d.GetResults()?;
+            (0..items.GetCount()?)
+                .map(|i| {
+                    let name = items.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                    let path = PathBuf::from(std::ffi::OsString::from_wide(name.as_wide()));
+                    CoTaskMemFree(Some(name.0 as _));
+                    Ok(path)
+                })
+                .collect()
+        }
+    };
+    // Cancelling the picker is an error too, and needs no answer.
+    if let Ok(files) = choose() {
         APP.with(|a| {
             if let Some(app) = a.borrow_mut().as_mut() {
-                app.command(id as usize);
-                app.refresh_hover();
+                app.send(files);
             }
         });
     }
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+fn mouse() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
 }
 
 const M_SCREENSHOT: usize = 10;
@@ -257,14 +359,16 @@ const M_DISCONNECT: usize = 20;
 const M_RECONNECT: usize = 21;
 const M_QUIT: usize = 22;
 const M_UPDATES: usize = 23;
+const M_SEND: usize = 24;
+const M_DOWNLOADS: usize = 25;
+const M_LINK: usize = 26;
+const M_FULL: usize = 27;
+const M_POWER: usize = 28;
 const M_QUALITY: usize = 30;
 const M_DEVICE: usize = 100;
 
-const QUALITIES: [(Quality, &str); 3] = [
-    (Quality::Sharp, "Sharp (more detail)"),
-    (Quality::Balanced, "Balanced"),
-    (Quality::Light, "Light (slow Wi-Fi)"),
-];
+const QUALITIES: [(Quality, &str); 3] =
+    [(Quality::Light, "Light"), (Quality::Balanced, "Balanced"), (Quality::Sharp, "Sharp")];
 
 impl App {
     fn new(hwnd: HWND) -> windows::core::Result<App> {
@@ -275,9 +379,13 @@ impl App {
             hwnd,
             mail,
             gfx: Arc::new(Mutex::new(Gfx::new(hwnd)?)),
-            layout: Layout::new(800, cfg.aspect, scale),
+            layout: Layout::new(800, cfg.aspect, scale, true),
             cfg,
             card: None,
+            center: None,
+            full: false,
+            menu: None,
+            started: Instant::now(),
             devices: Vec::new(),
             adb_ready: false,
             adb_problem: None,
@@ -285,13 +393,19 @@ impl App {
             session: None,
             next_id: 1,
             video: None,
+            resuming: None,
             chosen: None,
             paused_by_user: false,
             failures: 0,
             failure: None,
+            strikes: 0,
+            careful: 0,
+            eased: None,
             pairing: None,
             pairing_problem: None,
             wifi_next: false,
+            turn: None,
+            turning: None,
             blocked_told: false,
             blocked: false,
             update: Stage::None,
@@ -302,6 +416,8 @@ impl App {
             pressed: Hit::Nothing,
             bar_hold: false,
             toast: None,
+            pointer_hidden: false,
+            last_mouse: (0, 0),
             touching: false,
             last_touch: (0, 0),
             last_move: Instant::now(),
@@ -315,15 +431,15 @@ impl App {
     fn open(&mut self) {
         log!("Kagami {} starting", env!("CARGO_PKG_VERSION"));
         unsafe {
+            self.card = self.make_card();
             if let Some((x, y)) = self.cfg.pos {
                 let _ = SetWindowPos(self.hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+                self.relayout(Keep::At(x, y));
             } else {
-                let work = self.work_area();
-                let (x, y) = ((work.left + work.right) / 2, (work.top + work.bottom) / 2);
-                let _ = SetWindowPos(self.hwnd, None, x - 200, y - 450, 400, 900, SWP_NOZORDER | SWP_NOACTIVATE);
+                let work = self.monitor().rcWork;
+                self.center = Some(((work.left + work.right) / 2, (work.top + work.bottom) / 2));
+                self.relayout(Keep::Center);
             }
-            self.card = self.make_card();
-            self.relayout(Keep::Center);
             self.apply_topmost();
             let _ = ShowWindow(self.hwnd, SW_SHOW);
         }
@@ -343,12 +459,12 @@ impl App {
 
     // ---- Window geometry and painting ----
 
-    fn work_area(&self) -> RECT {
+    fn monitor(&self) -> MONITORINFO {
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         unsafe {
-            let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             let _ = GetMonitorInfoW(MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST), &mut info);
-            info.rcWork
         }
+        info
     }
 
     fn window_rect(&self) -> RECT {
@@ -359,56 +475,107 @@ impl App {
         r
     }
 
-    fn relayout(&mut self, keep: Keep) {
-        let scale = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.0;
-        let video = self.video.unwrap_or(self.cfg.aspect);
-        let work = self.work_area();
+    /// The phone's shape when it isn't turned.
+    fn upright(&self) -> (u32, u32) {
+        let (a, b) = self.cfg.aspect;
+        (a.min(b), a.max(b))
+    }
+
+    /// The window for a picture of this shape, at the size the user chose, as far as it fits the screen.
+    fn window_for(&self, video: (u32, u32), card: bool) -> Layout {
+        let (work, scale) = (self.monitor().rcWork, self.layout.scale);
         let max = Layout::fit((work.right - work.left, work.bottom - work.top), video, scale);
         let wanted = match self.cfg.size {
             0 => (max as f32 * 0.9).min(900.0 * scale) as i32,
             s => (s as f32 * scale) as i32,
         };
-        let long = wanted.max((MIN_LONG * scale) as i32).min(max);
-        self.layout = Layout::new(long, video, scale);
+        Layout::new(wanted.max((MIN_LONG * scale) as i32).min(max), video, scale, card)
+    }
 
-        let old = self.window_rect();
-        let (w, h) = self.layout.win;
-        let (x, y) = match keep {
-            Keep::Center => {
-                let x = (old.left + old.right - w) / 2;
-                let y = (old.top + old.bottom - h) / 2;
+    fn relayout(&mut self, keep: Keep) {
+        self.layout.scale = unsafe { GetDpiForWindow(self.hwnd) } as f32 / 96.0;
+        let card = self.card.is_some();
+        // Messages need an upright screen, whichever way the phone is turned.
+        let video = if card { None } else { self.video.or(self.resuming) }.unwrap_or(self.upright());
+        let monitor = self.monitor();
+        let (x, y) = if self.full {
+            let m = monitor.rcMonitor;
+            let out = self.layout.bar_out;
+            self.layout = Layout::full((m.right - m.left, m.bottom - m.top), video, self.layout.scale, card);
+            self.layout.bar_out = out;
+            (m.left, m.top)
+        } else {
+            let work = monitor.rcWork;
+            self.layout = self.window_for(video, card);
+            let old = self.window_rect();
+            let (w, h) = self.layout.win;
+            let inside = |x: i32, y: i32| {
                 (x.clamp(work.left, (work.right - w).max(work.left)), y.clamp(work.top, (work.bottom - h).max(work.top)))
+            };
+            let at = match keep {
+                Keep::Center => {
+                    let (cx, cy) = self.center.unwrap_or(((old.left + old.right) / 2, (old.top + old.bottom) / 2));
+                    inside(cx - w / 2, cy - h / 2)
+                }
+                Keep::At(x, y) => inside(x, y),
+                Keep::Opposite { right, bottom } => {
+                    (if right { old.left } else { old.right - w }, if bottom { old.top } else { old.bottom - h })
+                }
+            };
+            if !matches!(keep, Keep::Center) || self.center.is_none() {
+                self.center = Some((at.0 + w / 2, at.1 + h / 2));
             }
-            Keep::Opposite { right, bottom } => {
-                (if right { old.left } else { old.right - w }, if bottom { old.top } else { old.bottom - h })
-            }
+            at
         };
+        let (w, h) = self.layout.win;
         unsafe {
             let _ = SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
+        let backdrop = self.gfx.lock().unwrap().set_backdrop(self.full.then_some((w, h)));
+        self.check(backdrop);
         self.paint_body();
         self.paint_bar();
+        if !card {
+            self.place_video();
+        }
+    }
+
+    fn place_video(&mut self) {
         let l = &self.layout;
         let mut g = self.gfx.lock().unwrap();
         let placed =
             g.place_video((l.screen.x, l.screen.y), (l.screen.w as u32, l.screen.h as u32), l.radius, l.video);
-        if let Err(e) = placed {
-            log!("placing video: {e}");
-        }
         g.commit();
+        drop(g);
+        self.check(placed);
+    }
+
+    /// Notes a drawing problem. When the graphics card itself is gone, the app starts afresh.
+    fn check(&self, r: windows::core::Result<()>) {
+        if let Err(e) = r {
+            log!("painting: {e}");
+            if gfx::lost(&e) {
+                self.mail.post(Event::GpuLost);
+            }
+        }
     }
 
     fn paint_body(&mut self) {
         let l = &self.layout;
         let mut g = self.gfx.lock().unwrap();
-        let size = ((l.win.0 - l.body.x) as u32, l.body.h as u32);
-        let r = g.paint(Layer::Body, (l.body.x, l.body.y), size, l.scale, |dc, dw| {
-            paint_body(dc, dw, l, self.hover, self.pressed, self.card.as_ref())
-        });
-        if let Err(e) = r {
-            log!("painting: {e}");
-        }
+        let r = if l.full && !l.card {
+            g.hide_body();
+            Ok(())
+        } else {
+            // The keys on the right stick out of the frame.
+            let size = (if l.full { l.body.w } else { l.win.0 } as u32, l.body.h as u32);
+            g.paint(Layer::Body, (l.body.x, l.body.y), size, l.scale, |dc, dw| {
+                paint_body(dc, dw, l, self.hover, self.pressed, self.card.as_ref())
+            })
+        };
         g.commit();
+        drop(g);
+        self.check(r);
     }
 
     fn paint_bar(&mut self) {
@@ -420,7 +587,6 @@ impl App {
             title: &title,
             toast: self.toast.as_deref(),
             hover: self.hover_on_bar().unwrap_or(Hit::Nothing),
-            pinned: self.cfg.topmost,
             connected: self.video.is_some(),
         };
         let l = &self.layout;
@@ -428,19 +594,20 @@ impl App {
         let r = g.paint(Layer::Bar, (l.bar.x, l.bar.y), (l.bar.w as u32, l.bar.h as u32), l.scale, |dc, dw| {
             paint_bar(dc, dw, l, &state)
         });
-        if let Err(e) = r {
-            log!("painting: {e}");
-        }
         g.commit();
+        drop(g);
+        self.check(r);
     }
 
     fn hover_on_bar(&self) -> Option<Hit> {
         use Hit::*;
-        matches!(self.hover, Bar | Close | Minimize | Pin | Back | Home | Recents | Menu).then_some(self.hover)
+        matches!(self.hover, Bar | Close | Minimize | Full | Send | Rotate | Back | Home | Recents | Menu).then_some(self.hover)
     }
 
     fn update_bar(&mut self) {
-        let show = self.hover_on_bar().is_some() || self.card.is_some() || self.toast.is_some() || self.bar_hold;
+        let used = self.hover_on_bar().is_some() || self.menu.is_some();
+        self.layout.bar_out = self.full && used;
+        let show = used || self.toast.is_some() || !self.full && (self.card.is_some() || self.bar_hold);
         self.gfx.lock().unwrap().fade_bar(if show { 1.0 } else { 0.0 });
     }
 
@@ -458,13 +625,53 @@ impl App {
     }
 
     fn refresh_hover(&mut self) {
-        let mut p = POINT::default();
+        let (x, y) = mouse();
+        let over = unsafe { WindowFromPoint(POINT { x, y }) } == self.hwnd;
+        let r = self.window_rect();
+        self.set_hover(if over { self.layout.hit(x - r.left, y - r.top) } else { Hit::Nothing });
+    }
+
+    /// Shows the phone's screen on the whole monitor and nothing else.
+    fn set_full(&mut self, on: bool) {
+        if self.full == on {
+            return;
+        }
+        self.cancel_touch();
+        self.end_zoom();
+        self.close_menu();
+        self.full = on;
+        self.hover = Hit::Nothing;
+        self.toast = None;
+        self.card = self.make_card(); // offers of a new version wait outside
+        self.relayout(Keep::Center);
+        self.refresh_card();
         unsafe {
-            let _ = GetCursorPos(&mut p);
-            let over = WindowFromPoint(p) == self.hwnd;
-            let r = self.window_rect();
-            let hit = self.layout.hit(p.x - r.left, p.y - r.top, self.card.is_some());
-            self.set_hover(if over { hit } else { Hit::Nothing });
+            // Tells Windows to keep the taskbar out of the way.
+            if let Ok(t) = CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_INPROC_SERVER) {
+                let _ = t.HrInit().and_then(|_| t.MarkFullscreenWindow(self.hwnd, on));
+            }
+        }
+        self.keep_awake();
+        self.show_pointer();
+        if on {
+            self.show_toast("Press Esc to leave full screen".into());
+        }
+    }
+
+    /// Like a video player, full screen mode keeps the PC's screen from going dark.
+    fn keep_awake(&self) {
+        const CONTINUOUS: u32 = 0x8000_0000;
+        const SYSTEM_AND_DISPLAY: u32 = 1 | 2;
+        let on = self.full && self.video.is_some();
+        unsafe { SetThreadExecutionState(CONTINUOUS | if on { SYSTEM_AND_DISPLAY } else { 0 }) };
+    }
+
+    fn show_pointer(&mut self) {
+        if std::mem::take(&mut self.pointer_hidden) {
+            unsafe { SetCursor(LoadCursorW(None, IDC_ARROW).ok()) };
+        }
+        if self.full {
+            unsafe { SetTimer(Some(self.hwnd), TIMER_CURSOR, 2000, None) };
         }
     }
 
@@ -495,13 +702,10 @@ impl App {
     }
 
     fn drag_corner(&mut self, right: bool, bottom: bool) {
-        let mut p = POINT::default();
-        unsafe {
-            let _ = GetCursorPos(&mut p);
-        }
+        let (x, y) = mouse();
         let (r, l) = (self.window_rect(), self.layout);
-        let w = if right { p.x - r.left } else { r.right - p.x } - (l.win.0 - l.screen.w);
-        let h = if bottom { p.y - r.top } else { r.bottom - p.y } - (l.win.1 - l.screen.h);
+        let w = if right { x - r.left } else { r.right - x } - (l.win.0 - l.screen.w);
+        let h = if bottom { y - r.top } else { r.bottom - y } - (l.win.1 - l.screen.h);
         let (vw, vh) = (l.video.0 as f32, l.video.1 as f32);
         let long = (w as f32 / vw).max(h as f32 / vh) * vw.max(vh);
         let size = (long / l.scale).max(MIN_LONG) as u32;
@@ -517,6 +721,7 @@ impl App {
         let text = |t: &str| Some(t.to_string());
         match &self.update {
             Stage::None => {}
+            Stage::Offered(_) if self.full => {}
             Stage::Offered(r) => {
                 return Some(Card {
                     title: format!("Kagami {} is ready", update::short(&r.version)),
@@ -545,10 +750,11 @@ impl App {
         if self.help {
             return Some(Card {
                 title: "Shortcuts".into(),
-                body: "Ctrl + 1   Home\nCtrl + 2   Recent apps\nCtrl + 3   Notifications\nEsc or right-click   Back\nMiddle-click   Home\n\
-                       Ctrl + wheel   Zoom in or out\nCtrl + C / X / V   Copy, cut, paste\nCtrl + ↑ / ↓   Volume\n\
+                body: "F11   Full screen, Esc to leave\nCtrl + Shift + R   Rotate\nF10   Menu\nCtrl + 1   Home\nCtrl + 2   Recent apps\nCtrl + 3   Notifications\nEsc or right-click   Back\nMiddle-click   Home\n\
+                       Ctrl + wheel   Zoom in or out\nCtrl + C / X / V   Copy, cut, paste\nCtrl + Shift + O   Send files\nCtrl + ↑ / ↓   Volume\n\
                        Ctrl + plus / minus   Window size\nCtrl + 0   Default size\nCtrl + Shift + S   Screenshot\n\n\
-                       Drop files on the phone to copy them to Downloads. Dropping an .apk installs it."
+                       Send files by dropping them here, or copy them (or a picture) and press Ctrl + V. They land in Downloads; \
+                       an .apk is installed."
                     .into(),
                 primary: text("Done"),
                 ..Default::default()
@@ -569,13 +775,14 @@ impl App {
             return Some(Card {
                 title: "Clicks are blocked".into(),
                 body: "This phone shows its screen but blocks clicks from a PC.\n\nIn Developer options, also turn on \
-                       “USB debugging (Security settings)”, then restart the phone."
+                       “USB debugging (Security settings)”. If it isn't there, turn on “Disable permission monitoring”. \
+                       Then restart the phone."
                     .into(),
                 primary: text("OK"),
                 ..Default::default()
             });
         }
-        if self.video.is_some() {
+        if self.video.is_some() || self.resuming.is_some() {
             return None;
         }
         if let Some(s) = &self.session {
@@ -650,13 +857,21 @@ impl App {
 
     fn refresh_card(&mut self) {
         let card = self.make_card();
-        if card != self.card {
-            self.card = card;
+        let changed = card != self.card;
+        self.card = card;
+        let fits = match (&self.card, self.video) {
+            (None, Some(size)) => !self.layout.card && self.layout.video == size,
+            (card, _) => self.layout.card == card.is_some(),
+        };
+        if !fits {
+            self.relayout(Keep::Center);
+        } else if changed {
             self.paint_body();
             self.paint_bar();
         }
         self.gfx.lock().unwrap().show_video(self.card.is_none());
         self.update_bar();
+        self.sync_menu();
     }
 
     fn choose(&self) -> Option<Device> {
@@ -703,16 +918,23 @@ impl App {
 
     fn connect(&mut self, d: Device) {
         self.disconnect();
+        if self.turn.as_ref().is_some_and(|t| t.serial != d.serial) {
+            self.turn = None;
+        }
+        let known = if d.serial == self.cfg.last_serial { self.cfg.careful } else { 0 };
+        self.careful = known.max(self.strikes.min(2));
         let mut mode = DEVMODEW { dmSize: size_of::<DEVMODEW>() as u16, ..Default::default() };
         let fps = unsafe {
             let ok = EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut mode).as_bool();
             if ok { mode.dmDisplayFrequency.clamp(30, 120) } else { 60 }
         };
         let opts = Options {
-            quality: self.cfg.quality,
+            quality: self.eased.unwrap_or(self.cfg.quality),
             audio: self.cfg.audio,
             screen_off: self.cfg.screen_off,
             fps,
+            careful: self.careful,
+            upright: self.turn.is_none(),
         };
         log!("connecting to {} at up to {fps} fps", if d.wireless() { "a phone on Wi-Fi" } else { "a phone on USB" });
         self.screen_dark = self.cfg.screen_off;
@@ -727,11 +949,20 @@ impl App {
         self.touching = false;
         self.pinch = None;
         self.gfx.lock().unwrap().clear_video();
+        self.keep_awake();
+    }
+
+    /// Clears what earlier failures led to, before a fresh start.
+    fn forgive(&mut self) {
+        self.failures = 0;
+        self.failure = None;
+        self.strikes = 0;
     }
 
     /// Restarts the stream so that changed options take effect.
     fn restart(&mut self) {
         if let Some(d) = self.session.as_ref().map(|s| s.device.clone()) {
+            self.resuming = self.video.or(self.resuming);
             self.connect(d);
             self.refresh_card();
         }
@@ -746,14 +977,14 @@ impl App {
                 self.devices = d;
                 // A newly attached phone is a fresh start after an earlier failure.
                 if self.devices.iter().any(|d| d.ready() && !had.contains(&d.serial)) {
-                    self.failures = 0;
-                    self.failure = None;
+                    self.forgive();
                     self.paused_by_user = false;
                     self.blocked_told = false;
                 }
                 let gone = |s: &Session| !self.devices.iter().any(|d| d.ready() && d.serial == s.device.serial);
                 if self.session.as_ref().is_some_and(gone) {
                     self.disconnect();
+                    (self.resuming, self.turn) = (None, None);
                 }
                 self.decide();
             }
@@ -766,13 +997,18 @@ impl App {
                     return;
                 }
                 let first = self.video.is_none();
-                self.video = Some(size);
                 self.cancel_touch();
+                self.video = Some(size);
+                self.resuming = None;
                 self.pinch = None;
+                if self.turning.is_some_and(|(wide, _)| wide == (size.0 > size.1)) {
+                    self.turning = None;
+                }
                 self.refresh_card();
-                self.relayout(Keep::Center);
+                self.keep_awake();
                 if first {
-                    self.failures = 0;
+                    self.forgive();
+                    self.cfg.careful = self.careful;
                     self.cfg.aspect = (size.0.min(size.1), size.0.max(size.1));
                     self.cfg.last_serial = self.session.as_ref().map_or(String::new(), |s| s.device.serial.clone());
                     self.cfg.save();
@@ -786,18 +1022,43 @@ impl App {
                     }
                 }
             }
-            Event::Ended { session, reason } => {
+            Event::Ended { session, reason, by_phone } => {
                 if self.session.as_ref().is_none_or(|s| s.id != session) {
                     return;
                 }
+                let never_worked = self.video.is_none();
                 self.disconnect();
+                (self.resuming, self.turn) = (None, None);
                 self.failures += 1;
+                if never_worked && by_phone {
+                    // Its own words for "that doesn't work here"; the next attempt asks for less.
+                    self.strikes = self.strikes.saturating_add(1);
+                } else if never_worked && self.failures == 2 && self.started_adb.load(Ordering::Relaxed) && adb::stop_using_burst() {
+                    // This phone may not get along with adb's faster mode. adb comes back without it, and then
+                    // lists the phone as new.
+                    log!("trying again without burst mode");
+                    self.devices.clear();
+                    adb::kill_server();
+                }
                 if self.failures > 3 {
                     self.failure = Some(reason.unwrap_or_else(|| "The phone closed the connection.".into()));
                 } else {
                     unsafe { SetTimer(Some(self.hwnd), TIMER_RETRY, 600 * self.failures, None) };
                 }
                 self.decide();
+            }
+            Event::TooSlow { session } => {
+                let Some(d) = self.session.as_ref().filter(|s| s.id == session).map(|s| s.device.clone()) else { return };
+                let easier = match self.eased.unwrap_or(self.cfg.quality) {
+                    Quality::Sharp => Quality::Balanced,
+                    Quality::Balanced => Quality::Light,
+                    Quality::Light => return,
+                };
+                if d.wireless() {
+                    self.eased = Some(easier);
+                    self.restart();
+                    self.show_toast("Slow Wi-Fi: lowered the picture quality".into());
+                }
             }
             Event::Clipboard(text) => {
                 if clipboard::set(self.hwnd, &text) {
@@ -845,23 +1106,30 @@ impl App {
                 self.cfg.wifi = addr.clone();
                 self.cfg.save();
                 self.chosen = Some(addr);
-                self.failures = 0;
-                self.failure = None;
+                self.forgive();
                 self.decide();
+            }
+            Event::GpuLost => {
+                // Never more than once in a while, in case it keeps happening.
+                if self.restart_as.is_none() && self.started.elapsed().as_secs() > 20 {
+                    log!("starting again with a fresh graphics device");
+                    self.restart_as = std::env::current_exe().ok();
+                    self.post(WM_CLOSE, 0);
+                }
             }
         }
     }
 
     // ---- Phone input ----
 
-    fn send(&self, m: Msg) {
+    fn tell(&self, m: Msg) {
         if let (Some(s), Some(_)) = (&self.session, self.video) {
             s.send(m);
         }
     }
 
     fn key(&self, action: u8, keycode: u32, repeat: u32, meta: u32) {
-        self.send(Msg::Key { action, keycode, repeat, meta });
+        self.tell(Msg::Key { action, keycode, repeat, meta });
     }
 
     fn tap_key(&self, keycode: u32, meta: u32) {
@@ -870,8 +1138,8 @@ impl App {
     }
 
     fn back(&self) {
-        self.send(Msg::BackOrScreenOn { action: ACTION_DOWN });
-        self.send(Msg::BackOrScreenOn { action: ACTION_UP });
+        self.tell(Msg::BackOrScreenOn { action: ACTION_DOWN });
+        self.tell(Msg::BackOrScreenOn { action: ACTION_UP });
     }
 
     fn position(&self, (x, y): (i32, i32)) -> Position {
@@ -881,7 +1149,7 @@ impl App {
 
     fn touch(&self, action: u8, pointer: u64, at: (i32, i32)) {
         let up = action == ACTION_UP;
-        self.send(Msg::Touch {
+        self.tell(Msg::Touch {
             action,
             pointer,
             pos: self.position(at),
@@ -889,6 +1157,35 @@ impl App {
             action_button: if action == ACTION_MOVE { 0 } else { BUTTON_PRIMARY },
             buttons: if up { 0 } else { BUTTON_PRIMARY },
         });
+    }
+
+    /// Turns the phone's picture sideways or back.
+    fn rotate(&mut self) {
+        let (Some(s), Some((w, h))) = (&self.session, self.video) else { return };
+        if let Some(mut t) = self.turn.take() {
+            // The second time undoes the first, and then the phone's own setting applies again.
+            t.ask(!t.wide);
+            self.turning = None;
+            return;
+        }
+        let wide = w <= h;
+        self.turn = Some(Turn::start(s.device.serial.clone(), wide));
+        self.turning = Some((wide, false));
+        unsafe { SetTimer(Some(self.hwnd), TIMER_TURN, 1200, None) };
+    }
+
+    /// Some time after asking the phone to turn: did it?
+    fn check_turn(&mut self) {
+        match self.turning.take() {
+            Some((wide, false)) => {
+                self.tell(Msg::Rotate); // another way to ask, for phones that protect the setting
+                self.turning = Some((wide, true));
+                unsafe { SetTimer(Some(self.hwnd), TIMER_TURN, 900, None) };
+            }
+            Some((true, true)) => self.show_toast("This app stays upright. Others will turn.".into()),
+            Some((false, true)) => self.show_toast("This app stays sideways. Others will turn.".into()),
+            None => {}
+        }
     }
 
     fn cancel_touch(&mut self) {
@@ -933,15 +1230,35 @@ impl App {
         self.clip_seq = seq;
         if !clipboard::is_private() {
             if let Some(text) = clipboard::get(self.hwnd) {
-                self.send(Msg::SetClipboard { sequence: 0, paste: false, text });
+                self.tell(Msg::SetClipboard { sequence: 0, paste: false, text });
             }
         }
     }
 
+    /// Text goes where the cursor is on the phone. Files and pictures go to its Downloads.
     fn paste(&mut self) {
         self.clip_seq = clipboard::sequence();
-        if let Some(text) = clipboard::get(self.hwnd) {
-            self.send(Msg::SetClipboard { sequence: 0, paste: true, text });
+        let files = clipboard::files(self.hwnd);
+        if !files.is_empty() {
+            self.send(files);
+        } else if let Some(text) = clipboard::get(self.hwnd) {
+            self.tell(Msg::SetClipboard { sequence: 0, paste: true, text });
+        } else if let (Some(s), Some(_)) = (&self.session, self.video) {
+            if let Some(png) = clipboard::picture(self.hwnd) {
+                let name = format!("Picture {}.png", timestamp());
+                send_picture(s.device.serial.clone(), name, png, s.sender(), self.mail);
+                self.show_toast("Sending the copied picture…".into());
+            }
+        }
+    }
+
+    fn send(&mut self, files: Vec<PathBuf>) {
+        match (&self.session, self.video) {
+            (Some(s), Some(_)) => {
+                send_files(s.device.serial.clone(), files, s.sender(), self.mail);
+                self.show_toast("Sending…".into());
+            }
+            _ => self.show_toast("Connect a phone first".into()),
         }
     }
 
@@ -954,20 +1271,32 @@ impl App {
             self.refresh_card();
             return true;
         }
+        if self.full && vk == VK_ESCAPE.0 || vk == VK_F11.0 || alt && vk == VK_RETURN.0 {
+            if repeat == 0 {
+                self.set_full(!self.full);
+            }
+            return true;
+        }
+        if vk == VK_F10.0 || vk == VK_APPS.0 {
+            self.open_menu(None);
+            return true;
+        }
         if ctrl && !alt {
             match vk {
                 0x31 => self.tap_key(keymap::HOME, 0),
                 0x32 => self.tap_key(keymap::APP_SWITCH, 0),
-                0x33 => self.send(Msg::ExpandNotifications),
+                0x33 => self.tell(Msg::ExpandNotifications),
                 0x30 | 0x60 => self.resize_by(0.0),
                 0xBB | 0x6B => self.resize_by(1.08),
                 0xBD | 0x6D => self.resize_by(1.0 / 1.08),
                 0x26 => self.tap_key(keymap::VOLUME_UP, 0),
                 0x28 => self.tap_key(keymap::VOLUME_DOWN, 0),
-                0x43 => self.send(Msg::GetClipboard { copy_key: COPY_KEY_COPY }),
-                0x58 => self.send(Msg::GetClipboard { copy_key: COPY_KEY_CUT }),
+                0x43 => self.tell(Msg::GetClipboard { copy_key: COPY_KEY_COPY }),
+                0x58 => self.tell(Msg::GetClipboard { copy_key: COPY_KEY_CUT }),
                 0x56 => self.paste(),
                 0x53 if shift => self.command(M_SCREENSHOT),
+                0x4F if shift => self.command(M_SEND),
+                0x52 if shift => self.command(M_ROTATE),
                 _ => {
                     let Some(code) = keymap::shortcut(vk) else { return false };
                     self.tap_key(code, keymap::META_CTRL | if shift { keymap::META_SHIFT } else { 0 });
@@ -1000,83 +1329,245 @@ impl App {
             return;
         }
         if (c as u32) < 0x250 {
-            self.send(Msg::Text(c.into()));
+            self.tell(Msg::Text(c.into()));
         } else {
             // Android can't "type" other scripts or emoji as key presses, but it can paste them.
-            self.send(Msg::SetClipboard { sequence: 0, paste: true, text: c.into() });
+            self.tell(Msg::SetClipboard { sequence: 0, paste: true, text: c.into() });
         }
     }
 
     // ---- Menu ----
 
-    fn build_menu(&self) -> windows::core::Result<HMENU> {
-        unsafe {
-            let live = self.video.is_some();
-            let menu = CreatePopupMenu()?;
-            let add = |m: HMENU, id: usize, text: &str, on: bool, checked: bool| {
-                let flags = MF_STRING | if on { MF_ENABLED } else { MF_GRAYED } | if checked { MF_CHECKED } else { MF_UNCHECKED };
-                AppendMenuW(m, flags, id, &HSTRING::from(text))
-            };
-            let line = || AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            add(menu, M_SCREENSHOT, "Take screenshot\tCtrl+Shift+S", live, false)?;
-            add(menu, M_NOTIFICATIONS, "Notifications\tCtrl+3", live, false)?;
-            add(menu, M_QUICK_SETTINGS, "Quick settings", live, false)?;
-            add(menu, M_ROTATE, "Rotate", live, false)?;
-            line()?;
-            add(menu, M_SCREEN_OFF, "Keep the phone's own screen dark", true, self.cfg.screen_off)?;
-            add(menu, M_AUDIO, "Play phone audio on this PC", true, self.cfg.audio)?;
-            add(menu, M_TOPMOST, "Keep on top", true, self.cfg.topmost)?;
-            let quality = CreatePopupMenu()?;
-            for (i, (q, name)) in QUALITIES.iter().enumerate() {
-                add(quality, M_QUALITY + i, name, true, self.cfg.quality == *q)?;
-            }
-            AppendMenuW(menu, MF_POPUP, quality.0 as usize, w!("Picture quality"))?;
-            line()?;
-            let ready: Vec<_> = self.devices.iter().enumerate().filter(|(_, d)| d.ready()).collect();
-            if ready.len() > 1 {
-                let phones = CreatePopupMenu()?;
-                for (i, d) in ready {
-                    let current = self.session.as_ref().is_some_and(|s| s.device.serial == d.serial);
-                    let how = if d.wireless() { "Wi-Fi" } else { "USB" };
-                    add(phones, M_DEVICE + i, &format!("{} ({how})", d.name()), true, current)?;
-                }
-                AppendMenuW(menu, MF_POPUP, phones.0 as usize, w!("Phone"))?;
-            }
-            let on_usb = live && self.session.as_ref().is_some_and(|s| !s.device.wireless());
-            add(menu, M_WIRELESS, "Switch to Wi-Fi", on_usb, false)?;
-            add(menu, M_PAIR, "Pair a phone over Wi-Fi…", self.adb_ready, false)?;
-            if self.session.is_some() {
-                add(menu, M_DISCONNECT, "Disconnect", true, false)?;
-            } else {
-                add(menu, M_RECONNECT, "Connect", self.devices.iter().any(Device::ready), false)?;
-            }
-            line()?;
-            add(menu, M_UPDATES, &format!("Tell me about new versions\tYou have {}", update::current()), true, self.cfg.updates)?;
-            add(menu, M_HELP, "Shortcuts", true, false)?;
-            add(menu, M_QUIT, "Quit", true, false)?;
-            Ok(menu)
+    fn menu_rows(&self) -> Vec<Row> {
+        let live = self.video.is_some();
+        let entry = |id: usize, icon: &'static str, label: &str, hint: &str, enabled: bool| Entry {
+            id,
+            icon,
+            label: label.into(),
+            hint: hint.into(),
+            enabled,
+        };
+        let (full, name) = if self.full { ("\u{E73F}", "Window") } else { ("\u{E740}", "Full screen") };
+        let mut rows = vec![
+            Row::Tiles(vec![
+                entry(M_FULL, full, name, "", true),
+                entry(M_ROTATE, "\u{E7AD}", "Rotate", "", live),
+                entry(M_SCREENSHOT, "\u{E722}", "Screenshot", "", live),
+                entry(M_SEND, "\u{E724}", "Send files", "", live),
+            ]),
+            Row::Line,
+            Row::Entry(entry(M_NOTIFICATIONS, "\u{EA8F}", "Notifications", "Ctrl 3", live)),
+            Row::Entry(entry(M_QUICK_SETTINGS, "\u{E713}", "Quick settings", "", live)),
+            Row::Entry(entry(M_DOWNLOADS, "\u{E896}", "Phone's Downloads", "", live)),
+        ];
+        if live && clipboard::get(self.hwnd).and_then(|t| web_link(&t)).is_some() {
+            rows.push(Row::Entry(entry(M_LINK, "\u{E71B}", "Open copied link on phone", "", true)));
         }
+        if live && !self.layout.has_keys() {
+            rows.push(Row::Entry(entry(M_POWER, "\u{E7E8}", "Phone's power button", "", true)));
+        }
+        let quality = QUALITIES.iter().position(|(q, _)| *q == self.cfg.quality).unwrap_or(1);
+        let qualities = QUALITIES.iter().enumerate().map(|(i, (_, name))| (M_QUALITY + i, *name)).collect();
+        rows.extend([
+            Row::Line,
+            Row::Choice(entry(0, "\u{E7F4}", "Picture", "", true), qualities, M_QUALITY + quality),
+            Row::Switch(entry(M_AUDIO, "\u{E767}", "Phone sound on this PC", "", true), self.cfg.audio),
+            Row::Switch(entry(M_SCREEN_OFF, "\u{E708}", "Keep phone's screen dark", "", true), self.cfg.screen_off),
+            Row::Switch(entry(M_TOPMOST, "\u{E718}", "Keep window on top", "", true), self.cfg.topmost),
+            Row::Line,
+        ]);
+        let ready: Vec<_> = self.devices.iter().enumerate().filter(|(_, d)| d.ready()).collect();
+        if ready.len() > 1 {
+            for (i, d) in ready {
+                let current = self.session.as_ref().is_some_and(|s| s.device.serial == d.serial);
+                let icon = if current { "\u{E73E}" } else { "\u{E8EA}" };
+                let how = if d.wireless() { "Wi-Fi" } else { "USB" };
+                rows.push(Row::Entry(entry(M_DEVICE + i, icon, &d.name(), how, !current)));
+            }
+        }
+        if live && self.session.as_ref().is_some_and(|s| !s.device.wireless()) {
+            rows.push(Row::Entry(entry(M_WIRELESS, "\u{E701}", "Switch to Wi-Fi", "", true)));
+        }
+        rows.push(Row::Entry(entry(M_PAIR, "\u{E710}", "Pair a phone over Wi-Fi", "", self.adb_ready)));
+        rows.push(Row::Entry(if self.session.is_some() {
+            entry(M_DISCONNECT, "\u{E8CD}", "Disconnect", "", true)
+        } else {
+            entry(M_RECONNECT, "\u{E703}", "Connect", "", self.devices.iter().any(Device::ready))
+        }));
+        let version = format!("Kagami {}", update::short(&update::current()));
+        rows.extend([
+            Row::Line,
+            Row::Switch(entry(M_UPDATES, "\u{E777}", "Tell me about new versions", "", true), self.cfg.updates),
+            Row::Entry(entry(M_HELP, "\u{E765}", "Shortcuts", "", true)),
+            Row::Entry(entry(M_QUIT, "\u{E711}", "Quit", &version, true)),
+        ]);
+        rows
+    }
+
+    /// Opens the menu under the three dots, or at a point on the screen.
+    fn open_menu(&mut self, at: Option<(i32, i32)>) {
+        self.close_menu();
+        self.cancel_touch();
+        let (r, l) = (self.window_rect(), self.layout);
+        let under = (r.left + l.bar.x + l.bar.w, r.top + l.bar.y + l.bar.h + (6.0 * l.scale) as i32);
+        let made = unsafe {
+            let _ = SetForegroundWindow(self.hwnd);
+            let style = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            CreateWindowExW(style, MENU_CLASS, None, WS_POPUP, 0, 0, 8, 8, Some(self.hwnd), None, None, None)
+        };
+        let popup = made.and_then(|hwnd| Ok((hwnd, self.gfx.lock().unwrap().popup(hwnd)?)));
+        match popup {
+            Ok((hwnd, popup)) => {
+                let menu = Menu::new(self.menu_rows());
+                self.menu = Some(OpenMenu { hwnd, popup, menu, scale: 1.0, corner: at.unwrap_or(under), right: at.is_none() });
+                self.place_menu();
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+            Err(e) => self.check(Err(e)),
+        }
+        self.update_bar();
+    }
+
+    fn close_menu(&mut self) {
+        if let Some(m) = self.menu.take() {
+            drop(m.popup);
+            unsafe {
+                let _ = DestroyWindow(m.hwnd);
+            }
+            self.refresh_hover();
+            self.update_bar();
+        }
+    }
+
+    /// Sizes the menu to its contents, keeps it on the monitor, and paints it.
+    fn place_menu(&mut self) {
+        let (info, scale) = (self.monitor(), self.layout.scale);
+        let area = if self.full { info.rcMonitor } else { info.rcWork };
+        let Some(m) = &mut self.menu else { return };
+        let gap = (8.0 * scale) as i32;
+        let room = (area.bottom - area.top - 2 * gap) as f32;
+        m.scale = scale.min(room / m.menu.height);
+        let px = |v: f32| (v * m.scale).ceil() as i32;
+        let (w, h, margin) = (px(menu::WIDTH), px(m.menu.height), px(menu::MARGIN));
+        let x = if m.right { m.corner.0 - w } else { m.corner.0 };
+        let x = x.min(area.right - gap - w).max(area.left + gap);
+        let y = m.corner.1.min(area.bottom - gap - h).max(area.top + gap);
+        let size = (w + 2 * margin, h + 2 * margin);
+        unsafe {
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            let _ = SetWindowPos(m.hwnd, None, x - margin, y - margin, size.0, size.1, flags);
+        }
+        self.paint_menu();
+    }
+
+    fn paint_menu(&mut self) {
+        let Some(m) = &mut self.menu else { return };
+        let px = |v: f32| (v * m.scale).ceil() as u32;
+        let size = (px(menu::WIDTH) + 2 * px(menu::MARGIN), px(m.menu.height) + 2 * px(menu::MARGIN));
+        let (menu, popup) = (&m.menu, &mut m.popup);
+        let r = self.gfx.lock().unwrap().paint_popup(popup, size, m.scale, |dc, dw| menu::paint(dc, dw, menu));
+        self.check(r);
+    }
+
+    /// Keeps an open menu true to what it shows.
+    fn sync_menu(&mut self) {
+        if self.menu.is_none() {
+            return;
+        }
+        let rows = self.menu_rows();
+        let Some(m) = self.menu.as_mut().filter(|m| m.menu.rows != rows) else { return };
+        let hover = m.menu.hover;
+        m.menu = Menu::new(rows);
+        m.menu.hover = hover.filter(|i| *i < m.menu.spots.len());
+        self.place_menu();
+    }
+
+    fn pick(&mut self, spot: usize) {
+        let Some(spot) = self.menu.as_ref().and_then(|m| m.menu.spots.get(spot)).cloned() else { return };
+        if !spot.enabled {
+            return;
+        }
+        if !spot.stays {
+            self.close_menu();
+        }
+        self.command(spot.id);
+        self.sync_menu();
+    }
+
+    fn menu_key(&mut self, vk: u16) {
+        let Some(m) = &mut self.menu else { return };
+        match VIRTUAL_KEY(vk) {
+            VK_DOWN | VK_RIGHT | VK_TAB => m.menu.step(true),
+            VK_UP | VK_LEFT => m.menu.step(false),
+            VK_RETURN | VK_SPACE => {
+                if let Some(i) = m.menu.hover {
+                    self.pick(i);
+                }
+                return;
+            }
+            VK_ESCAPE | VK_F10 | VK_APPS => return self.close_menu(),
+            _ => return,
+        }
+        self.paint_menu();
+    }
+
+    /// Messages of the menu's own window.
+    fn handle_menu(&mut self, msg: u32, _: WPARAM, lp: LPARAM) -> Reply {
+        let Some(m) = &mut self.menu else { return Reply::Default };
+        let to = |v: isize| v as i16 as f32 / m.scale - menu::MARGIN;
+        let over = m.menu.at(to(lp.0), to(lp.0 >> 16));
+        match msg {
+            WM_MOUSEACTIVATE => return Reply::Done(MA_NOACTIVATE as isize),
+            WM_PAINT => unsafe {
+                let _ = ValidateRect(Some(m.hwnd), None);
+            },
+            WM_ERASEBKGND => return Reply::Done(1),
+            WM_MOUSEMOVE | WM_MOUSELEAVE => {
+                let now = if msg == WM_MOUSEMOVE { over } else { None };
+                if msg == WM_MOUSEMOVE {
+                    track_leave(m.hwnd, TME_LEAVE);
+                }
+                if m.menu.hover != now {
+                    m.menu.hover = now;
+                    self.paint_menu();
+                }
+            }
+            WM_LBUTTONUP => {
+                if let Some(i) = over {
+                    self.pick(i);
+                }
+            }
+            _ => return Reply::Default,
+        }
+        Reply::Done(0)
     }
 
     fn command(&mut self, id: usize) {
         match id {
             M_SCREENSHOT => {
                 if let (Some(s), Some(_)) = (&self.session, self.video) {
-                    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-                    let name = format!(
-                        "Phone {:04}-{:02}-{:02} {:02}{:02}{:02}.png",
-                        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
-                    );
+                    let name = format!("Phone {}.png", timestamp());
                     screenshot(s.device.serial.clone(), pictures().join("Kagami"), name, self.mail);
                 }
             }
-            M_NOTIFICATIONS => self.send(Msg::ExpandNotifications),
-            M_QUICK_SETTINGS => self.send(Msg::ExpandSettings),
-            M_ROTATE => self.send(Msg::Rotate),
+            M_NOTIFICATIONS => self.tell(Msg::ExpandNotifications),
+            M_QUICK_SETTINGS => self.tell(Msg::ExpandSettings),
+            M_SEND => self.post(WM_PICK, 0),
+            M_LINK | M_DOWNLOADS => {
+                let link = clipboard::get(self.hwnd).and_then(|t| web_link(&t)).filter(|_| id == M_LINK);
+                if let (Some(s), true) = (&self.session, id == M_DOWNLOADS || link.is_some()) {
+                    show_on_phone(s.device.serial.clone(), link, self.mail);
+                }
+            }
+            M_ROTATE => self.rotate(),
+            M_FULL => self.set_full(!self.full),
+            M_POWER => self.tap_key(keymap::POWER, 0),
             M_SCREEN_OFF => {
                 self.cfg.screen_off = !self.cfg.screen_off;
                 self.screen_dark = self.cfg.screen_off;
-                self.send(Msg::SetDisplayPower(!self.screen_dark));
+                self.tell(Msg::SetDisplayPower(!self.screen_dark));
             }
             M_AUDIO => {
                 self.cfg.audio = !self.cfg.audio;
@@ -1085,7 +1576,6 @@ impl App {
             M_TOPMOST => {
                 self.cfg.topmost = !self.cfg.topmost;
                 self.apply_topmost();
-                self.paint_bar();
             }
             M_WIRELESS => {
                 if let Some(s) = &self.session {
@@ -1100,6 +1590,7 @@ impl App {
             }
             M_DISCONNECT => {
                 self.paused_by_user = true;
+                self.turn = None;
                 self.disconnect();
                 self.decide();
             }
@@ -1116,14 +1607,15 @@ impl App {
             _ if id >= M_DEVICE => {
                 if let Some(d) = self.devices.get(id - M_DEVICE).cloned() {
                     self.chosen = Some(d.serial.clone());
-                    self.failures = 0;
-                    self.failure = None;
+                    self.forgive();
                     self.connect(d);
                     self.refresh_card();
                 }
             }
             _ if (M_QUALITY..M_QUALITY + QUALITIES.len()).contains(&id) => {
                 self.cfg.quality = QUALITIES[id - M_QUALITY].0;
+                self.eased = None;
+                (self.cfg.careful, self.strikes) = (0, 0); // the user wants it, so try it
                 self.restart();
             }
             _ => return,
@@ -1133,8 +1625,7 @@ impl App {
 
     fn reconnect(&mut self) {
         self.paused_by_user = false;
-        self.failure = None;
-        self.failures = 0;
+        self.forgive();
         self.decide();
     }
 
@@ -1157,7 +1648,7 @@ impl App {
         self.paint_body();
     }
 
-    fn release(&mut self, over: Hit) -> Reply {
+    fn release(&mut self, over: Hit) {
         let hit = std::mem::replace(&mut self.pressed, Hit::Nothing);
         self.paint_body();
         match hit {
@@ -1168,15 +1659,16 @@ impl App {
             _ if hit != over => {}
             Hit::Close => self.post(WM_CLOSE, 0),
             Hit::Minimize => self.post(WM_SYSCOMMAND, SC_MINIMIZE as usize),
-            Hit::Pin => self.command(M_TOPMOST),
+            Hit::Full => self.command(M_FULL),
+            Hit::Send => self.command(M_SEND),
+            Hit::Rotate => self.command(M_ROTATE),
             Hit::Back => self.back(),
             Hit::Home => self.tap_key(keymap::HOME, 0),
             Hit::Recents => self.tap_key(keymap::APP_SWITCH, 0),
-            Hit::Menu => return Reply::Menu,
+            Hit::Menu => self.open_menu(None),
             Hit::Primary | Hit::Secondary => self.card_button(hit),
             _ => {}
         }
-        Reply::Done(0)
     }
 
     fn card_button(&mut self, hit: Hit) {
@@ -1217,7 +1709,23 @@ impl App {
 
     fn handle(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Reply {
         let (px, py) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
-        let hit_at = |a: &App, x, y| a.layout.hit(x, y, a.card.is_some());
+        if self.menu.is_some() {
+            match msg {
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_NCLBUTTONDOWN | WM_NCRBUTTONDOWN
+                | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                    self.close_menu();
+                    return Reply::Done(0);
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    self.menu_key(wp.0 as u16);
+                    return Reply::Done(0);
+                }
+                WM_CHAR => return Reply::Done(0),
+                WM_ACTIVATE if wp.0 as u32 & 0xffff == WA_INACTIVE => self.close_menu(),
+                WM_MOVE | WM_SIZE | WM_CLOSE => self.close_menu(),
+                _ => {}
+            }
+        }
         match msg {
             WM_EVENT => {
                 let e = unsafe { Box::from_raw(lp.0 as *mut Event) };
@@ -1234,10 +1742,15 @@ impl App {
             WM_NCCALCSIZE => Reply::Done(0),
             WM_NCHITTEST => {
                 let r = self.window_rect();
-                Reply::Done(match hit_at(self, px - r.left, py - r.top) {
+                Reply::Done(match self.layout.hit(px - r.left, py - r.top) {
+                    _ if self.full => HTCLIENT as isize,
                     Hit::Bezel | Hit::Bar => HTCAPTION as isize,
                     _ => HTCLIENT as isize,
                 })
+            }
+            WM_SETCURSOR if self.pointer_hidden => {
+                unsafe { SetCursor(None) };
+                Reply::Done(1)
             }
             WM_SETCURSOR if (lp.0 & 0xffff) as u32 == HTCLIENT => {
                 let id = match self.hover {
@@ -1253,7 +1766,10 @@ impl App {
             }
 
             WM_MOUSEMOVE => {
-                self.track_leave(TME_LEAVE);
+                track_leave(self.hwnd, TME_LEAVE);
+                if std::mem::replace(&mut self.last_mouse, (px, py)) != (px, py) {
+                    self.show_pointer();
+                }
                 if self.touching {
                     // The phone samples touches far less often than a gaming mouse reports.
                     if self.last_move.elapsed().as_micros() >= 3500 {
@@ -1264,14 +1780,14 @@ impl App {
                 } else if let Hit::Corner { right, bottom } = self.pressed {
                     self.drag_corner(right, bottom);
                 } else {
-                    self.set_hover(hit_at(self, px, py));
+                    self.set_hover(self.layout.hit(px, py));
                 }
                 Reply::Done(0)
             }
             WM_NCMOUSEMOVE => {
-                self.track_leave(TME_LEAVE | TME_NONCLIENT);
+                track_leave(self.hwnd, TME_LEAVE | TME_NONCLIENT);
                 let r = self.window_rect();
-                self.set_hover(hit_at(self, px - r.left, py - r.top));
+                self.set_hover(self.layout.hit(px - r.left, py - r.top));
                 Reply::Default
             }
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
@@ -1281,7 +1797,7 @@ impl App {
             WM_LBUTTONDOWN => {
                 unsafe { SetCapture(self.hwnd) };
                 self.end_zoom();
-                let hit = hit_at(self, px, py);
+                let hit = self.layout.hit(px, py);
                 if hit == Hit::Screen {
                     if self.video.is_some() && self.card.is_none() {
                         self.touching = true;
@@ -1294,17 +1810,16 @@ impl App {
                 Reply::Done(0)
             }
             WM_LBUTTONUP => {
-                let reply = if self.touching {
+                if self.touching {
                     self.last_touch = self.layout.to_video(px, py);
                     self.cancel_touch();
-                    Reply::Done(0)
                 } else {
-                    self.release(hit_at(self, px, py))
-                };
+                    self.release(self.layout.hit(px, py));
+                }
                 unsafe {
                     let _ = ReleaseCapture();
                 }
-                reply
+                Reply::Done(0)
             }
             WM_CAPTURECHANGED => {
                 self.cancel_touch();
@@ -1313,9 +1828,15 @@ impl App {
                 }
                 Reply::Done(0)
             }
-            WM_RBUTTONUP if self.hover_on_bar().is_some() => Reply::Menu,
-            WM_NCRBUTTONUP => Reply::Menu,
-            WM_RBUTTONDOWN if hit_at(self, px, py) == Hit::Screen => {
+            WM_RBUTTONUP | WM_NCRBUTTONUP if msg == WM_NCRBUTTONUP || self.hover_on_bar().is_some() => {
+                self.open_menu(Some(mouse()));
+                Reply::Done(0)
+            }
+            WM_NCLBUTTONDBLCLK => {
+                self.set_full(true);
+                Reply::Done(0)
+            }
+            WM_RBUTTONDOWN if self.layout.hit(px, py) == Hit::Screen => {
                 self.back();
                 Reply::Done(0)
             }
@@ -1337,7 +1858,7 @@ impl App {
                         self.zoom(at, notches);
                     } else {
                         let (h, v) = if msg == WM_MOUSEHWHEEL { (notches, 0.0) } else { (0.0, notches) };
-                        self.send(Msg::Scroll { pos: self.position(at), h, v });
+                        self.tell(Msg::Scroll { pos: self.position(at), h, v });
                     }
                 }
                 Reply::Done(0)
@@ -1355,6 +1876,7 @@ impl App {
                 }
                 Reply::Default
             }
+            WM_SYSCHAR if wp.0 as u16 == VK_RETURN.0 => Reply::Done(0), // Alt+Enter was handled; no beep
             WM_CHAR => {
                 self.char_typed(wp.0 as u16);
                 Reply::Done(0)
@@ -1369,11 +1891,9 @@ impl App {
                 Reply::Done(0)
             }
             WM_DROPFILES => {
-                let files = dropped_files(HDROP(wp.0 as _));
-                match (&self.session, self.video) {
-                    (Some(s), Some(_)) => send_files(s.device.serial.clone(), files, s.sender(), self.mail),
-                    _ => self.show_toast("Connect a phone first".into()),
-                }
+                let drop = HDROP(wp.0 as _);
+                self.send(clipboard::file_list(drop));
+                unsafe { DragFinish(drop) };
                 Reply::Done(0)
             }
             WM_TIMER => {
@@ -1388,6 +1908,15 @@ impl App {
                     TIMER_PINCH => self.end_zoom(),
                     TIMER_BAR => self.bar_hold = false,
                     TIMER_UPDATE => self.look_for_update(false),
+                    TIMER_TURN => self.check_turn(),
+                    TIMER_CURSOR if self.full => {
+                        if self.menu.is_none() && !self.touching && self.hover_on_bar().is_none() {
+                            self.pointer_hidden = true;
+                            unsafe { SetCursor(None) };
+                        } else {
+                            self.show_pointer();
+                        }
+                    }
                     TIMER_RETRY if self.session.is_none() && self.failure.is_none() && !self.paused_by_user => {
                         if let Some(d) = self.choose() {
                             self.connect(d);
@@ -1402,13 +1931,23 @@ impl App {
                 Reply::Done(0)
             }
             WM_SIZE => {
-                self.gfx.lock().unwrap().paused = wp.0 as u32 == SIZE_MINIMIZED;
-                if wp.0 as u32 == SIZE_RESTORED {
-                    let l = self.layout;
-                    let size = (l.screen.w as u32, l.screen.h as u32);
-                    let mut g = self.gfx.lock().unwrap();
-                    let _ = g.place_video((l.screen.x, l.screen.y), size, l.radius, l.video);
-                    g.commit();
+                let away = wp.0 as u32 == SIZE_MINIMIZED;
+                let was_away = std::mem::replace(&mut self.gfx.lock().unwrap().paused, away);
+                if was_away && !away {
+                    // Nothing was decoded meanwhile, so the phone has to send a complete picture first.
+                    if let Some(s) = &self.session {
+                        s.send(Msg::ResetVideo);
+                    }
+                }
+                Reply::Done(0)
+            }
+            // The app's own moves don't arrive here, so this is the user or Windows.
+            WM_MOVE if !unsafe { IsIconic(self.hwnd) }.as_bool() => {
+                let (r, m) = (self.window_rect(), self.monitor().rcMonitor);
+                if !self.full {
+                    self.center = Some(((r.left + r.right) / 2, (r.top + r.bottom) / 2));
+                } else if r != m {
+                    self.relayout(Keep::Center); // moved to another monitor
                 }
                 Reply::Done(0)
             }
@@ -1423,6 +1962,7 @@ impl App {
             WM_CLOSE => {
                 self.save_position();
                 self.pairing = None;
+                self.turn = None;
                 self.disconnect();
                 if self.started_adb.load(Ordering::Relaxed) {
                     adb::kill_server();
@@ -1441,40 +1981,32 @@ impl App {
     }
 
     fn save_position(&mut self) {
-        if !unsafe { IsIconic(self.hwnd) }.as_bool() {
-            let r = self.window_rect();
-            self.cfg.pos = Some((r.left, r.top));
+        // The next start is with an upright window, so that is the one whose corner counts.
+        if let Some((x, y)) = self.center {
+            let (w, h) = self.window_for(self.upright(), true).win;
+            self.cfg.pos = Some((x - w / 2, y - h / 2));
         }
         self.cfg.save();
     }
+}
 
-    fn track_leave(&self, flags: TRACKMOUSEEVENT_FLAGS) {
-        unsafe {
-            let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: flags,
-                hwndTrack: self.hwnd,
-                dwHoverTime: 0,
-            });
-        }
+fn track_leave(hwnd: HWND, flags: TRACKMOUSEEVENT_FLAGS) {
+    unsafe {
+        let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: flags,
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        });
     }
 }
 
 const MK_CONTROL_BIT: usize = 0x0008;
 
-fn dropped_files(drop: HDROP) -> Vec<PathBuf> {
-    use std::os::windows::ffi::OsStringExt;
-    unsafe {
-        let files = (0..DragQueryFileW(drop, u32::MAX, None))
-            .map(|i| {
-                let mut buf = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
-                let n = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
-                std::ffi::OsString::from_wide(&buf[..n]).into()
-            })
-            .collect();
-        DragFinish(drop);
-        files
-    }
+/// For file names: "2026-01-31 175959".
+fn timestamp() -> String {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:04}-{:02}-{:02} {:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
 fn pictures() -> PathBuf {

@@ -45,6 +45,8 @@ pub struct Config {
     pub paired: bool,
     /// Look for new versions of the app.
     pub updates: bool,
+    /// How careful to be with the video encoder of the last phone; see session::Options.
+    pub careful: u8,
 }
 
 impl Default for Config {
@@ -61,6 +63,7 @@ impl Default for Config {
             wifi: String::new(),
             paired: false,
             updates: true,
+            careful: 0,
         }
     }
 }
@@ -109,6 +112,7 @@ impl Config {
                 "wifi" => c.wifi = v.into(),
                 "paired" => c.paired = v == "1",
                 "updates" => c.updates = v != "0",
+                "careful" => c.careful = v.parse().unwrap_or(0).min(2),
                 _ => {}
             }
         }
@@ -117,7 +121,7 @@ impl Config {
 
     fn to_text(&self) -> String {
         let mut s = format!(
-            "quality={}\naudio={}\nscreen_off={}\ntopmost={}\nsize={}\naspect={},{}\nlast_serial={}\nwifi={}\npaired={}\nupdates={}\n",
+            "quality={}\naudio={}\nscreen_off={}\ntopmost={}\nsize={}\naspect={},{}\nlast_serial={}\nwifi={}\npaired={}\nupdates={}\ncareful={}\n",
             self.quality.name(),
             self.audio as u8,
             self.screen_off as u8,
@@ -128,7 +132,8 @@ impl Config {
             self.last_serial,
             self.wifi,
             self.paired as u8,
-            self.updates as u8
+            self.updates as u8,
+            self.careful
         );
         if let Some((x, y)) = self.pos {
             s += &format!("pos={x},{y}\n");
@@ -160,6 +165,7 @@ mod tests {
             wifi: "192.168.1.7:5555".into(),
             paired: true,
             updates: false,
+            careful: 1,
         };
         assert_eq!(Config::parse(&c.to_text()), c);
     }

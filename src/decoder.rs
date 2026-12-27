@@ -2,10 +2,19 @@
 //! where there is one.
 
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows::core::{Interface, Result};
 use windows::Win32::Graphics::Direct3D11::{ID3D11Device, ID3D11Texture2D};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+/// Set once this PC's graphics card turned out unable to decode a phone's pictures.
+static CPU_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Decodes on the processor from now on. Returns false if it did so already.
+pub fn avoid_gpu() -> bool {
+    !CPU_ONLY.swap(true, Relaxed)
+}
 
 pub enum Frame<'a> {
     Gpu { texture: &'a ID3D11Texture2D, slice: u32 },
@@ -27,6 +36,9 @@ pub fn startup() -> Result<()> {
 
 impl Decoder {
     pub fn new(device: &ID3D11Device, width: u32, height: u32) -> Result<Decoder> {
+        if CPU_ONLY.load(Relaxed) {
+            return Self::create(None, width, height);
+        }
         Self::create(Some(device), width, height).or_else(|e| {
             crate::log!("hardware decoder unavailable ({e}), using the CPU");
             Self::create(None, width, height)
@@ -80,8 +92,8 @@ impl Decoder {
         }
     }
 
-    /// Feeds one encoded picture and passes on every picture that comes out.
-    pub fn decode(&mut self, data: &[u8], pts_us: i64, sink: &mut dyn FnMut(Frame)) -> Result<()> {
+    /// Feeds one encoded picture and passes on every picture that comes out, with its time.
+    pub fn decode(&mut self, data: &[u8], pts_us: i64, sink: &mut dyn FnMut(Frame, i64)) -> Result<()> {
         unsafe {
             let buffer = MFCreateMemoryBuffer(data.len() as u32)?;
             let mut p = std::ptr::null_mut();
@@ -104,7 +116,7 @@ impl Decoder {
         }
     }
 
-    fn drain(&mut self, sink: &mut dyn FnMut(Frame)) -> Result<()> {
+    fn drain(&mut self, sink: &mut dyn FnMut(Frame, i64)) -> Result<()> {
         unsafe {
             loop {
                 let info = self.mft.GetOutputStreamInfo(0)?;
@@ -131,22 +143,19 @@ impl Decoder {
                     Err(e) => return Err(e),
                 }
                 let Some(sample) = sample else { continue };
+                let pts_us = sample.GetSampleTime().unwrap_or(0) / 10;
                 let buffer = sample.GetBufferByIndex(0)?;
                 if let Ok(gpu) = buffer.cast::<IMFDXGIBuffer>() {
                     let mut texture: Option<ID3D11Texture2D> = None;
                     gpu.GetResource(&ID3D11Texture2D::IID, &mut texture as *mut _ as _)?;
                     if let Some(texture) = &texture {
-                        sink(Frame::Gpu { texture, slice: gpu.GetSubresourceIndex()? });
+                        sink(Frame::Gpu { texture, slice: gpu.GetSubresourceIndex()? }, pts_us);
                     }
                 } else {
                     let (mut p, mut len) = (std::ptr::null_mut(), 0);
                     buffer.Lock(&mut p, None, Some(&mut len))?;
-                    sink(Frame::Memory {
-                        nv12: std::slice::from_raw_parts(p, len as usize),
-                        width: self.coded.0,
-                        height: self.coded.1,
-                        stride: self.stride,
-                    });
+                    let nv12 = std::slice::from_raw_parts(p, len as usize);
+                    sink(Frame::Memory { nv12, width: self.coded.0, height: self.coded.1, stride: self.stride }, pts_us);
                     buffer.Unlock()?;
                 }
             }

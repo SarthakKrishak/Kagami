@@ -1,12 +1,20 @@
-//! Plain-text access to the Windows clipboard.
+//! Text, files and pictures on the Windows clipboard.
 
+use std::path::PathBuf;
 use std::time::Duration;
-use windows::core::w;
+use windows::core::{w, Result};
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+use windows::Win32::Graphics::Gdi::{HBITMAP, HPALETTE};
+use windows::Win32::Graphics::Imaging::*;
+use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, STATFLAG_NONAME};
 use windows::Win32::System::DataExchange::*;
 use windows::Win32::System::Memory::*;
+use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
+const CF_BITMAP: u32 = 2;
 const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
 
 struct Open;
 impl Open {
@@ -72,5 +80,87 @@ pub fn set(hwnd: HWND, text: &str) -> bool {
         let _ = GlobalUnlock(mem);
         let _ = EmptyClipboard();
         SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_ok()
+    }
+}
+
+/// The files in a drop, or in a list of copied files.
+pub fn file_list(drop: HDROP) -> Vec<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    unsafe {
+        (0..DragQueryFileW(drop, u32::MAX, None))
+            .map(|i| {
+                let mut buf = vec![0u16; DragQueryFileW(drop, i, None) as usize + 1];
+                let n = DragQueryFileW(drop, i, Some(&mut buf)) as usize;
+                std::ffi::OsString::from_wide(&buf[..n]).into()
+            })
+            .collect()
+    }
+}
+
+/// Files copied in Explorer.
+pub fn files(hwnd: HWND) -> Vec<PathBuf> {
+    unsafe {
+        if IsClipboardFormatAvailable(CF_HDROP).is_err() {
+            return Vec::new();
+        }
+        let Some(_open) = Open::new(hwnd) else { return Vec::new() };
+        GetClipboardData(CF_HDROP).map_or(Vec::new(), |h| file_list(HDROP(h.0)))
+    }
+}
+
+/// A copied picture, such as a screenshot, as a PNG file.
+pub fn picture(hwnd: HWND) -> Option<Vec<u8>> {
+    unsafe {
+        IsClipboardFormatAvailable(CF_BITMAP).ok()?;
+        let _open = Open::new(hwnd)?;
+        let bitmap = HBITMAP(GetClipboardData(CF_BITMAP).ok()?.0);
+        png(bitmap).inspect_err(|e| crate::log!("picture from the clipboard: {e}")).ok()
+    }
+}
+
+unsafe fn png(bitmap: HBITMAP) -> Result<Vec<u8>> {
+    let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+    // Many programs leave the transparency at zero, which would make the picture invisible.
+    let source = wic.CreateBitmapFromHBITMAP(bitmap, HPALETTE::default(), WICBitmapIgnoreAlpha)?;
+    let stream = CreateStreamOnHGlobal(HGLOBAL::default(), true)?;
+    let encoder = wic.CreateEncoder(&GUID_ContainerFormatPng, std::ptr::null())?;
+    encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+    let mut frame = None;
+    encoder.CreateNewFrame(&mut frame, std::ptr::null_mut())?;
+    let frame = frame.unwrap();
+    frame.Initialize(None)?;
+    frame.WriteSource(&source, std::ptr::null())?;
+    frame.Commit()?;
+    encoder.Commit()?;
+    let mut info = Default::default();
+    stream.Stat(&mut info, STATFLAG_NONAME)?;
+    let mem = GetHGlobalFromStream(&stream)?;
+    let p = GlobalLock(mem) as *const u8;
+    if p.is_null() {
+        return Err(windows::core::Error::from_thread());
+    }
+    let bytes = std::slice::from_raw_parts(p, info.cbSize as usize).to_vec();
+    let _ = GlobalUnlock(mem);
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    #[test]
+    fn a_copied_picture_becomes_a_png() {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let pixels = [0x00FF8000u32; 6 * 4]; // transparency 0, as many programs leave it
+            let bitmap = CreateBitmap(6, 4, 1, 32, Some(pixels.as_ptr() as _));
+            let png = png(bitmap).unwrap();
+            let _ = DeleteObject(bitmap.into());
+            assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert_eq!(png[16..24], [0, 0, 0, 6, 0, 0, 0, 4], "width and height");
+            assert!(png.ends_with(b"IEND\xaeB`\x82"), "complete");
+        }
     }
 }

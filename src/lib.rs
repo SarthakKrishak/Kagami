@@ -10,6 +10,7 @@ pub mod decoder;
 pub mod gfx;
 pub mod keymap;
 pub mod layout;
+pub mod menu;
 pub mod session;
 pub mod sps;
 pub mod ui;

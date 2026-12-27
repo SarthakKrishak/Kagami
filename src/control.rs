@@ -45,6 +45,8 @@ pub enum Msg {
     SetClipboard { sequence: u64, paste: bool, text: String },
     SetDisplayPower(bool),
     Rotate,
+    /// Start the picture afresh, with a complete one.
+    ResetVideo,
     ScanFile(String),
 }
 
@@ -89,6 +91,7 @@ impl Msg {
             }
             Msg::SetDisplayPower(on) => b.extend([10, *on as u8]),
             Msg::Rotate => b.push(11),
+            Msg::ResetVideo => b.push(17),
             Msg::ScanFile(path) => {
                 b.push(22);
                 put_str(b, path, CLIPBOARD_MAX);

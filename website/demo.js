@@ -18,7 +18,7 @@
     ['Island', scene('#ff7a5f', '#fff1ea', '#8f1d0b', '#c22f14', 72)],
     ['Winter', scene('#e6f1f0', '#ff4b2b', '#9fb9b7', '#c9dedb', 50)],
   ];
-  const wall = `<svg viewBox="0 0 270 580" aria-hidden="true"><path fill="#ff4b2b" d="M0 0h270v400H0z"/><circle cx="135" cy="330" r="86" fill="#fff1ea"/>
+  const wall = `<svg viewBox="0 0 270 580" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><path fill="#ff4b2b" d="M0 0h270v400H0z"/><circle cx="135" cy="330" r="86" fill="#fff1ea"/>
     <path fill="#c22f14" d="M0 400v-40l44-26 40 20 60-66 14 8 16-10 54 60 42-14v68z"/><path fill="#8f1d0b" d="M0 400v-14c60-14 90 4 140-2s90-12 130-2v18z"/>
     <path fill="#e23a1b" d="M0 400h270v180H0z"/><path fill="#c22f14" opacity=".6" d="M0 400v28l44 18 40-14 60 46 30-2 54-42 42 10v-44z"/>
     <g fill="#fff1ea" opacity=".85"><rect x="56" y="410" width="158" height="8" rx="4"/><rect x="72" y="428" width="126" height="7" rx="3.500"/><rect x="92" y="445" width="86" height="6" rx="3"/><rect x="112" y="461" width="46" height="5" rx="2.500"/></g></svg>`;
@@ -69,7 +69,9 @@
   $('.sleep', live).textContent = 'Screen off. Click to wake it';
   $('.sleep', desk).textContent = '';
 
-  const state = { view: 'home', opened: [], playing: false, audio: true, vol: 6, at: 0, pen: 0, dark: false, replies: 0 };
+  const state = { view: 'home', opened: [], playing: false, audio: true, vol: 6, at: 0, pen: 0, dark: false, replies: 0, turned: false, full: false };
+  const wide = () => state.turned && state.view !== 'sketch'; // that one stays upright, as some real apps do
+  const size = () => (wide() ? [580, 270] : [270, 580]);
   const lightViews = ['messages', 'photos', 'sketch'];
 
   function go(view) {
@@ -80,7 +82,9 @@
       $$('.v-recents button', desk).forEach((b) => { b.tabIndex = -1; });
     }
     if (view === 'messages') each((s) => { $('.badge', s)?.classList.remove('badge'); $('.notif', s)?.remove(); });
+    const was = wide();
     state.view = view;
+    if (wide() !== was) fit();
     each((s) => {
       $$('.view', s).forEach((v) => v.classList.toggle('on', v.dataset.name === view));
       s.classList.toggle('dark-ink', lightViews.includes(view));
@@ -192,13 +196,45 @@
     $('.bar-note').textContent = text;
     bar.classList.add('say');
     clearTimeout(sayTimer);
-    sayTimer = setTimeout(() => bar.classList.remove('say'), 1900);
+    sayTimer = setTimeout(() => bar.classList.remove('say'), state.full ? 2600 : 1900);
   }
   function openMenu(on) {
     menu.hidden = !on;
     $('[data-win=menu]').setAttribute('aria-expanded', on);
   }
+  function rotate() {
+    if (state.view === 'sketch') return say('This app stays upright');
+    state.turned = !state.turned;
+    fit();
+    done('turn');
+  }
+  function full(on) {
+    if (state.full === on) return;
+    if (on) { // keeps the page behind as it is
+      const r = demo.getBoundingClientRect();
+      Object.assign(demo.style, { width: `${r.width}px`, minHeight: `${r.height}px` });
+    }
+    state.full = on;
+    win.classList.toggle('full', on);
+    win.classList.remove('peek');
+    document.documentElement.classList.toggle('fullon', on);
+    $('[data-win=full]').setAttribute('aria-label', on ? 'Leave full screen' : 'Full screen');
+    $('#fullname').textContent = on ? 'Window' : 'Full screen';
+    fit();
+    if (on) {
+      say(matchMedia('(pointer:fine)').matches ? 'Press Esc to leave full screen' : 'Touch the top edge to leave');
+      win.requestFullscreen?.().catch(() => {}); // without it, the phone still fills the page
+      win.focus({ preventScroll: true });
+      done('full');
+    } else {
+      bar.classList.remove('say');
+      if (document.fullscreenElement) document.exitFullscreen();
+    }
+  }
+  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement) full(false); });
+  for (const type of ['pointermove', 'pointerdown']) win.addEventListener(type, (e) => win.classList.toggle('peek', state.full && (e.clientY < 60 || !menu.hidden)));
   function show(on) {
+    full(false);
     win.classList.toggle('closed', !on);
     $('#reopen').hidden = on;
     openMenu(false);
@@ -213,15 +249,17 @@
     if (on) done('dark');
   }
   const windowActions = {
+    full: () => { openMenu(false); full(!state.full); },
+    rotate: () => { openMenu(false); rotate(); },
+    send: () => { openMenu(false); if (state.full) receive(); else fly(); },
     close: () => show(false),
     min: () => show(false),
     menu: () => openMenu(menu.hidden),
-    dark: () => { dark(!state.dark); openMenu(false); },
+    dark: () => dark(!state.dark),
     audio() {
       state.audio = !state.audio;
       $('[data-win=audio]').setAttribute('aria-pressed', state.audio);
       loudness();
-      openMenu(false);
     },
     shot() {
       openMenu(false);
@@ -287,7 +325,7 @@
       }, { passive: true });
     }
     // Touches show up in the same place on both phones.
-    const at = (e) => { const r = s.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * 270, (e.clientY - r.top) / r.height * 580]; };
+    const at = (e) => { const r = s.getBoundingClientRect(); const [w, h] = size(); return [(e.clientX - r.left) / r.width * w, (e.clientY - r.top) / r.height * h]; };
     const dot = (e) => { const [x, y] = at(e); each((t) => { const d = $('.dot', t); d.style.left = `${x}px`; d.style.top = `${y}px`; d.classList.add('on'); }); };
     const canvas = $('canvas', s);
     const onCanvas = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
@@ -313,10 +351,15 @@
     addEventListener('pointercancel', lift);
   });
   live.addEventListener('contextmenu', (e) => { e.preventDefault(); actions.back(); });
-  win.addEventListener('keydown', (e) => {
+  document.addEventListener('keydown', (e) => {
+    const here = state.full || win.contains(document.activeElement);
+    if (!here) return;
+    if (e.key === 'F11') { e.preventDefault(); full(!state.full); }
+    if (e.key === 'F10') { e.preventDefault(); openMenu(menu.hidden); }
     if (e.key !== 'Escape') return;
-    if (!menu.hidden) return openMenu(false);
-    actions.back();
+    if (!menu.hidden) openMenu(false);
+    else if (state.full) full(false);
+    else actions.back();
   });
 
   // ---- Dropping the photo in ----
@@ -382,6 +425,8 @@
     play() { go('music'); play(true); },
     sketch: () => go('sketch'),
     dark: () => dark(!state.dark),
+    turn() { if (!state.turned && !['photo', 'photos', 'music'].includes(state.view)) actions.photo(0); rotate(); },
+    full: () => full(true),
   };
   $$('[data-try]').forEach((b) => b.addEventListener('click', () => {
     if (win.classList.contains('closed')) show(true);
@@ -403,6 +448,15 @@
   setInterval(clock, 5000);
 
   function fit() {
+    const [w, h] = size();
+    if (state.full) {
+      demo.classList.toggle('wide', wide());
+      win.style.setProperty('--s', Math.min(innerWidth / w, innerHeight / h).toFixed(4));
+      return;
+    }
+    win.style.removeProperty('--s');
+    demo.classList.remove('wide');
+    Object.assign(demo.style, { width: '', minHeight: '' });
     const page = document.documentElement.clientWidth, set = (s, p) => { demo.style.setProperty('--s', s.toFixed(3)); demo.style.setProperty('--p', p.toFixed(3)); };
     if (page <= 620) {
       const s = Math.min(0.95, (demo.clientWidth - 14 - 104) / 290);
@@ -411,6 +465,13 @@
       const s = Math.max(0.78, Math.min(1, (innerHeight - 262) / 600));
       set(s, s * 0.72);
     }
+    if (!wide()) return;
+    // Sideways, both phones share the space they have when upright, so the page doesn't move.
+    const { width, height } = demo.getBoundingClientRect(), side = page <= 620 ? 0 : 116;
+    demo.classList.add('wide');
+    Object.assign(demo.style, { width: `${width}px`, minHeight: `${height}px` });
+    const s = Math.min((width - side) / 604, (height - 166) / 484);
+    set(s, Math.min(s * 0.72, (width - 132) / 580));
   }
   fit();
   addEventListener('resize', fit);
