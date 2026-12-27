@@ -1,0 +1,277 @@
+//! Minimal client for the local adb server. Talking to it directly over its socket avoids
+//! launching adb.exe for every command.
+
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn port() -> u16 {
+    std::env::var("ANDROID_ADB_SERVER_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(5037)
+}
+
+fn err(msg: impl Into<String>) -> io::Error {
+    io::Error::other(msg.into())
+}
+
+/// The phone-side server. It travels inside our own .exe and is copied to the phone on connect.
+pub const PHONE_SERVER: &[u8] = include_bytes!("../runtime/scrcpy-server");
+
+/// adb also travels inside the .exe, so the app is one file to download.
+const ADB_FILES: [(&str, &[u8]); 3] = [
+    ("AdbWinApi.dll", include_bytes!("../runtime/AdbWinApi.dll")),
+    ("AdbWinUsbApi.dll", include_bytes!("../runtime/AdbWinUsbApi.dll")),
+    ("adb.exe", include_bytes!("../runtime/adb.exe")),
+];
+
+fn adb_dir() -> PathBuf {
+    match std::env::var_os("KAGAMI_DATA") {
+        Some(d) => PathBuf::from(d).join("adb"),
+        None => PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Kagami").join("adb"),
+    }
+}
+
+/// Unpacks adb the first time, or when this version of the app brings different files.
+fn unpack(dir: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (name, data) in ADB_FILES {
+        let path = dir.join(name);
+        if std::fs::read(&path).is_ok_and(|have| have == data) {
+            continue;
+        }
+        let temp = dir.join(format!("{name}.{}.new", std::process::id()));
+        std::fs::write(&temp, data)?;
+        std::fs::rename(&temp, &path).inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+        })?;
+    }
+    Ok(())
+}
+
+fn connect() -> io::Result<TcpStream> {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port()));
+    let s = TcpStream::connect_timeout(&addr, Duration::from_millis(1500))?;
+    s.set_nodelay(true)?;
+    Ok(s)
+}
+
+/// Starts the adb server if none is running. Returns true if this call started it.
+pub fn ensure_server() -> io::Result<bool> {
+    if connect().is_ok() {
+        return Ok(false);
+    }
+    let dir = adb_dir();
+    unpack(&dir).map_err(|e| err(format!("Couldn't unpack adb into {}: {e}", dir.display())))?;
+    let status = Command::new(dir.join("adb.exe")).arg("start-server").creation_flags(CREATE_NO_WINDOW).status()?;
+    connect().map_err(|e| err(format!("adb did not start ({status}): {e}")))?;
+    Ok(true)
+}
+
+pub fn kill_server() {
+    let _ = connect().and_then(|mut s| s.write_all(&frame("host:kill")));
+}
+
+fn frame(req: &str) -> Vec<u8> {
+    format!("{:04x}{req}", req.len()).into_bytes()
+}
+
+fn read_block(s: &mut impl Read) -> io::Result<String> {
+    let mut len = [0u8; 4];
+    s.read_exact(&mut len)?;
+    let n = std::str::from_utf8(&len)
+        .ok()
+        .and_then(|t| usize::from_str_radix(t, 16).ok())
+        .ok_or_else(|| err("bad length from adb"))?;
+    let mut buf = vec![0u8; n];
+    s.read_exact(&mut buf)?;
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+fn request(s: &mut (impl Read + Write), req: &str) -> io::Result<()> {
+    s.write_all(&frame(req))?;
+    let mut status = [0u8; 4];
+    s.read_exact(&mut status)?;
+    match &status {
+        b"OKAY" => Ok(()),
+        b"FAIL" => Err(err(read_block(s)?)),
+        _ => Err(err("unexpected reply from adb")),
+    }
+}
+
+/// Runs a host command that answers with one block of text.
+pub fn host(req: &str) -> io::Result<String> {
+    let mut s = connect()?;
+    s.set_read_timeout(Some(Duration::from_secs(25)))?;
+    request(&mut s, req)?;
+    read_block(&mut s)
+}
+
+/// Opens a service on the phone, such as `shell:...` or `localabstract:...`.
+pub fn open(serial: &str, service: &str) -> io::Result<TcpStream> {
+    let mut s = connect()?;
+    s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    request(&mut s, &format!("host:transport:{serial}"))?;
+    request(&mut s, service)?;
+    s.set_read_timeout(None)?;
+    Ok(s)
+}
+
+/// Runs a shell command and returns everything it prints.
+pub fn shell(serial: &str, cmd: &str) -> io::Result<String> {
+    let mut out = Vec::new();
+    open(serial, &format!("shell:{cmd}"))?.read_to_end(&mut out)?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
+}
+
+/// Like `shell`, but binary-safe.
+pub fn exec(serial: &str, cmd: &str) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    open(serial, &format!("exec:{cmd}"))?.read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// Copies data to a file on the phone. `progress` receives the number of bytes sent so far.
+pub fn push(serial: &str, mut data: impl Read, remote: &str, mut progress: impl FnMut(u64)) -> io::Result<()> {
+    let mut s = open(serial, "sync:")?;
+    let packet = |s: &mut TcpStream, id: &[u8; 4], n: u32, body: &[u8]| -> io::Result<()> {
+        let mut b = Vec::with_capacity(8 + body.len());
+        b.extend(id);
+        b.extend(n.to_le_bytes());
+        b.extend(body);
+        s.write_all(&b)
+    };
+    let target = format!("{remote},{}", 0o100644);
+    packet(&mut s, b"SEND", target.len() as u32, target.as_bytes())?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0;
+    loop {
+        let n = data.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        packet(&mut s, b"DATA", n as u32, &buf[..n])?;
+        total += n as u64;
+        progress(total);
+    }
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
+    packet(&mut s, b"DONE", now, &[])?;
+
+    let mut head = [0u8; 8];
+    s.read_exact(&mut head)?;
+    if &head[..4] == b"OKAY" {
+        return Ok(());
+    }
+    let n = u32::from_le_bytes([head[4], head[5], head[6], head[7]]).min(4096);
+    let mut msg = vec![0u8; n as usize];
+    s.read_exact(&mut msg)?;
+    Err(err(String::from_utf8_lossy(&msg).into_owned()))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Device {
+    pub serial: String,
+    pub state: String,
+    pub model: String,
+}
+
+impl Device {
+    pub fn ready(&self) -> bool {
+        self.state == "device"
+    }
+    pub fn wireless(&self) -> bool {
+        self.serial.contains(':') || self.serial.contains("._adb-tls-connect")
+    }
+    pub fn name(&self) -> String {
+        if self.model.is_empty() { "your phone".into() } else { self.model.replace('_', " ") }
+    }
+}
+
+fn parse_devices(text: &str) -> Vec<Device> {
+    text.lines()
+        .filter_map(|line| {
+            let mut f = line.split_whitespace();
+            let (serial, state) = (f.next()?, f.next()?);
+            let model = f.find_map(|t| t.strip_prefix("model:")).unwrap_or("");
+            Some(Device { serial: serial.into(), state: state.into(), model: model.into() })
+        })
+        .collect()
+}
+
+/// Calls `on_change` now and whenever a phone is plugged in, removed or authorised.
+/// Blocks without using CPU; returns when the adb server goes away.
+pub fn track_devices(mut on_change: impl FnMut(Vec<Device>)) -> io::Result<()> {
+    let mut s = connect()?;
+    request(&mut s, "host:track-devices-l")?;
+    loop {
+        on_change(parse_devices(&read_block(&mut s)?));
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MdnsService {
+    pub name: String,
+    pub kind: String,
+    pub addr: String,
+}
+
+pub fn mdns_services() -> io::Result<Vec<MdnsService>> {
+    Ok(parse_mdns(&host("host:mdns:services")?))
+}
+
+fn parse_mdns(text: &str) -> Vec<MdnsService> {
+    text.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            Some(MdnsService { name: f.next()?.into(), kind: f.next()?.trim_end_matches('.').into(), addr: f.next()?.into() })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_list() {
+        let d = parse_devices(
+            "4A1X     device product:stallion model:Pixel_10a device:stallion transport_id:3\n\
+             192.168.1.7:5555 offline transport_id:4\n\
+             adb-4A1X-abc._adb-tls-connect._tcp unauthorized transport_id:5\n",
+        );
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[0].name(), "Pixel 10a");
+        assert!(d[0].ready() && !d[0].wireless());
+        assert!(!d[1].ready() && d[1].wireless());
+        assert_eq!((d[2].state.as_str(), d[2].wireless()), ("unauthorized", true));
+        assert_eq!(parse_devices(""), []);
+    }
+
+    #[test]
+    fn mdns_list() {
+        let m = parse_mdns("studio-ab12\t_adb-tls-pairing._tcp.\t192.168.1.7:37123\n");
+        assert_eq!(m[0].kind, "_adb-tls-pairing._tcp");
+        assert_eq!(m[0].addr, "192.168.1.7:37123");
+    }
+
+    #[test]
+    fn unpacks_and_repairs_adb() {
+        let dir = std::env::temp_dir().join(format!("kagami-test-{}", std::process::id()));
+        unpack(&dir).unwrap();
+        std::fs::write(dir.join("adb.exe"), b"damaged").unwrap();
+        unpack(&dir).unwrap();
+        for (name, data) in ADB_FILES {
+            assert!(std::fs::read(dir.join(name)).unwrap() == data, "{name}");
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), ADB_FILES.len(), "no temporary files left");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn request_framing() {
+        assert_eq!(frame("host:version"), b"000chost:version");
+    }
+}

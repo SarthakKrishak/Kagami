@@ -1,0 +1,4 @@
+* text=auto
+*.exe binary
+*.cso binary
+*.ico binary

@@ -1,0 +1,159 @@
+//! Small key=value settings file in %APPDATA%\Kagami.
+
+use std::{fs, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Quality {
+    Sharp,
+    Balanced,
+    Light,
+}
+
+impl Quality {
+    /// (longest side in pixels, video bits per second)
+    pub fn params(self) -> (u32, u32) {
+        match self {
+            Quality::Sharp => (1920, 12_000_000),
+            Quality::Balanced => (1600, 8_000_000),
+            Quality::Light => (1024, 3_000_000),
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Quality::Sharp => "sharp",
+            Quality::Balanced => "balanced",
+            Quality::Light => "light",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub quality: Quality,
+    pub audio: bool,
+    pub screen_off: bool,
+    pub topmost: bool,
+    /// Length of the phone's long side on screen, in 96-dpi units. 0 = choose automatically.
+    pub size: u32,
+    pub pos: Option<(i32, i32)>,
+    /// Last known video size, so the window opens in the right shape.
+    pub aspect: (u32, u32),
+    pub last_serial: String,
+    /// ip:port of a phone previously used over Wi-Fi.
+    pub wifi: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            quality: Quality::Balanced,
+            audio: true,
+            screen_off: false,
+            topmost: false,
+            size: 0,
+            pos: None,
+            aspect: (1080, 2424),
+            last_serial: String::new(),
+            wifi: String::new(),
+        }
+    }
+}
+
+pub fn dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("KAGAMI_DATA") {
+        return d.into();
+    }
+    PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("Kagami")
+}
+
+impl Config {
+    pub fn load() -> Config {
+        Self::parse(&fs::read_to_string(dir().join("settings.ini")).unwrap_or_default())
+    }
+
+    pub fn save(&self) {
+        let _ = fs::create_dir_all(dir());
+        let _ = fs::write(dir().join("settings.ini"), self.to_text());
+    }
+
+    fn parse(text: &str) -> Config {
+        let mut c = Config::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            match k {
+                "quality" => {
+                    c.quality = match v {
+                        "sharp" => Quality::Sharp,
+                        "light" => Quality::Light,
+                        _ => Quality::Balanced,
+                    }
+                }
+                "audio" => c.audio = v != "0",
+                "screen_off" => c.screen_off = v == "1",
+                "topmost" => c.topmost = v == "1",
+                "size" => c.size = v.parse().unwrap_or(0),
+                "pos" => c.pos = pair(v),
+                "aspect" => {
+                    if let Some((w, h)) = pair::<u32>(v).filter(|p| p.0 > 0 && p.1 > 0) {
+                        c.aspect = (w, h)
+                    }
+                }
+                "last_serial" => c.last_serial = v.into(),
+                "wifi" => c.wifi = v.into(),
+                _ => {}
+            }
+        }
+        c
+    }
+
+    fn to_text(&self) -> String {
+        let mut s = format!(
+            "quality={}\naudio={}\nscreen_off={}\ntopmost={}\nsize={}\naspect={},{}\nlast_serial={}\nwifi={}\n",
+            self.quality.name(),
+            self.audio as u8,
+            self.screen_off as u8,
+            self.topmost as u8,
+            self.size,
+            self.aspect.0,
+            self.aspect.1,
+            self.last_serial,
+            self.wifi
+        );
+        if let Some((x, y)) = self.pos {
+            s += &format!("pos={x},{y}\n");
+        }
+        s
+    }
+}
+
+fn pair<T: std::str::FromStr>(v: &str) -> Option<(T, T)> {
+    let (a, b) = v.split_once(',')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip() {
+        let c = Config {
+            quality: Quality::Light,
+            audio: false,
+            screen_off: true,
+            topmost: true,
+            size: 812,
+            pos: Some((-40, 12)),
+            aspect: (720, 1600),
+            last_serial: "ABC".into(),
+            wifi: "192.168.1.7:5555".into(),
+        };
+        assert_eq!(Config::parse(&c.to_text()), c);
+    }
+
+    #[test]
+    fn bad_values_fall_back() {
+        assert_eq!(Config::parse("aspect=0,0\nsize=x\npos=1\nnonsense\n"), Config::default());
+    }
+}

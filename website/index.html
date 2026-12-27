@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kagami: your Android phone on your PC</title>
+<meta name="description" content="Kagami lets you use your Android phone from a window on your Windows PC. Free, one file, no account.">
+<meta name="theme-color" content="#1f55d6">
+<link rel="icon" href="/favicon.ico">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap">
+<style>
+:root{color-scheme:light dark;--blue:#1f55d6;--coral:#ff8163;--bg:light-dark(#fff,#0f1117);--ink:light-dark(#12141c,#eef0f6);--soft:light-dark(#555b6b,#a8aebd);--line:light-dark(#dfe2ea,#2a2e3a);--link:light-dark(#1f55d6,#8fb0ff)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 "Schibsted Grotesk","Segoe UI",system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(40px,6vw,84px) max(5vw,16px)}
+.in{max-width:1160px;margin-inline:auto}
+h1,h2{font-weight:800;line-height:1.05;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h1{font-size:clamp(36px,4.6vw,56px)}
+h2{font-size:clamp(28px,3.4vw,40px)}
+h3{font-size:19px;margin:0 0 4px}
+p{margin:0;max-width:62ch}
+a{color:var(--link);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--coral);outline-offset:3px;border-radius:6px}
+
+.hero{background:var(--blue);color:#fff;padding-block:20px 0;overflow:clip}
+nav{display:flex;flex-wrap:wrap;gap:4px 24px;align-items:center}
+nav b{display:flex;gap:10px;align-items:center;font-size:19px;margin-right:auto}
+nav a{color:#fff;text-decoration:none;padding:10px 0}
+nav a:hover{text-decoration:underline}
+.lead{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:clamp(24px,4vw,64px);align-items:center}
+.lead p{font-size:20px;margin:20px 0 30px;max-width:34ch;color:#e6edff}
+.copy{padding-block:36px 56px}
+.get{display:inline-flex;min-height:60px;align-items:center;gap:12px;padding:14px 28px;border-radius:16px;background:var(--coral);color:#2a0d05;font-weight:800;font-size:20px;text-decoration:none;box-shadow:0 5px 0 #b8482d}
+.get:hover{background:#ff9378}.get:active{transform:translateY(4px);box-shadow:0 1px 0 #b8482d}
+.lead .fine{font-size:15px;margin:18px 0 0;max-width:44ch}
+.fine a{color:#fff}
+.art{overflow:visible;align-self:end;display:block;width:100%;max-width:600px;margin-inline:auto}
+
+.warn{background:var(--coral);color:#2a0d05}
+.warn .in{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:24px clamp(24px,5vw,72px)}
+.warn ol{margin:0;padding-left:1.3em;display:grid;gap:10px}
+.warn p{margin-top:14px}
+
+.steps{list-style:none;counter-reset:s;margin:36px 0 0;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:32px clamp(24px,4vw,56px)}
+.steps li{counter-increment:s}
+.steps li::before{content:counter(s);display:grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--blue);color:#fff;font-weight:800;font-size:20px;margin-bottom:14px}
+.steps p,.list dd{color:var(--soft)}
+.after{max-width:none;margin-top:36px;padding-top:24px;border-top:1px solid var(--line)}
+
+.keys{background:light-dark(#12141c,#05060a);color:#eef0f6}
+table{width:100%;border-collapse:collapse;margin-top:28px}
+td{padding:12px 0;border-top:1px solid #2f3442;vertical-align:top}
+td:first-child{width:46%;font-weight:600;padding-right:16px}
+td:last-child{color:#b9bfcd}
+.list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px clamp(24px,5vw,72px);margin:36px 0 0}
+dt{font-weight:600;font-size:19px}dd{margin:4px 0 0}
+footer{border-top:1px solid var(--line);font-size:15px;color:var(--soft)}
+footer .in{display:grid;gap:14px}
+code{font:14px/1.5 Consolas,ui-monospace,monospace;overflow-wrap:anywhere;color:var(--ink)}
+@media(max-width:820px){.lead,.warn .in,.steps{grid-template-columns:minmax(0,1fr)}.copy{padding-block:28px 8px}.art{max-width:440px}}
+@media(max-width:600px){.list{grid-template-columns:minmax(0,1fr)}nav b{width:100%}.get{width:100%;justify-content:center}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header class="hero band">
+  <div class="in">
+    <nav aria-label="Page">
+      <b><svg width="30" height="30" viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="15" fill="#fff"/><rect x="19" y="8" width="26" height="48" rx="6" fill="#12141c"/><rect x="21.5" y="10.5" width="21" height="43" rx="4" fill="#cfdcff"/><path d="M31 25v21l4.600-4.400 3.200 7 3.200-1.500-3.100-6.800 6.300-.4z" fill="#1f55d6"/></svg>Kagami</b>
+      <a href="#setup">Set up</a><a href="#controls">Controls</a><a href="#know">Good to know</a>
+    </nav>
+    <div class="lead">
+      <div class="copy">
+        <h1>Your Android phone, in a window on your PC</h1>
+        <p>Tap with your mouse, type on your keyboard, hear the sound and drop files straight in.</p>
+        <a class="get" href="/Kagami.exe" download>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 21h16"/></svg>
+          Download for Windows</a>
+        <p class="fine">Free, one file, <span id="size">10 MB</span>. For 64-bit Windows 10 and 11. It isn't signed yet, so <a href="#warning">Windows will show a warning</a>.</p>
+      </div>
+      <svg class="art" viewBox="0 0 600 640" role="img" aria-label="An Android phone shown in a window on a PC desktop, with the mouse pointer tapping an app and a photo being dropped onto it">
+        <defs>
+          <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5b4bd6"/><stop offset=".55" stop-color="#ff8b7a"/><stop offset="1" stop-color="#ffc48f"/></linearGradient>
+          <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#a5abb8"/><stop offset="1" stop-color="#4b505c"/></linearGradient>
+          <clipPath id="scr"><rect x="252" y="106" width="266" height="600" rx="30"/></clipPath>
+        </defs>
+        <circle cx="330" cy="400" r="290" fill="#3a6cea"/>
+        <g><rect x="22" y="196" width="296" height="330" rx="14" fill="#143c9e"/><rect x="14" y="186" width="296" height="330" rx="14" fill="#fff"/><path d="M14 200a14 14 0 0 1 14-14h268a14 14 0 0 1 14 14v20H14z" fill="#e4eaf8"/><text x="32" y="209" font-size="14" font-weight="600" fill="#12141c">Holiday photos</text>
+          <g><rect x="34" y="242" width="84" height="66" rx="8" fill="#ffc48f"/><path d="M34 292l26-24 20 18 14-12 24 22v4a8 8 0 0 1-8 8H42a8 8 0 0 1-8-8z" fill="#d9583a"/><rect x="134" y="242" width="84" height="66" rx="8" fill="#9ec3ff"/><path d="M134 288c20-14 40 10 84-6v18a8 8 0 0 1-8 8h-68a8 8 0 0 1-8-8z" fill="#1f55d6"/><rect x="34" y="326" width="84" height="66" rx="8" fill="#d9d2ff"/><circle cx="76" cy="356" r="17" fill="#5b4bd6"/><rect x="134" y="326" width="84" height="66" rx="8" fill="none" stroke="#b9c4de" stroke-width="2" stroke-dasharray="6 6"/><rect x="34" y="410" width="84" height="66" rx="8" fill="#ffd9ce"/><path d="M34 454l40-26 44 32v8a8 8 0 0 1-8 8H42a8 8 0 0 1-8-8z" fill="#ff8163"/></g></g>
+        <rect x="242" y="28" width="286" height="46" rx="15" fill="#0b2a78"/><rect x="242" y="24" width="286" height="46" rx="15" fill="#1b1b1f"/>
+        <g stroke="#d5d7de" stroke-width="2" stroke-linecap="round" fill="none"><path d="M261 42l10 10m0-10l-10 10M287 47h12M449 47h13m-13 0 6-6m-6 6 6 6M476 47l7-7 7 7v6h-14z"/></g><g fill="#d5d7de"><circle cx="505" cy="47" r="1.800"/><circle cx="511" cy="47" r="1.800"/><circle cx="517" cy="47" r="1.800"/></g>
+        <text x="374" y="52" font-size="14" font-weight="600" fill="#fff" text-anchor="middle">Pixel 10a</text>
+        <rect x="524" y="236" width="9" height="46" rx="3" fill="#7b818e"/><rect x="524" y="304" width="9" height="86" rx="3" fill="#7b818e"/>
+        <rect x="254" y="96" width="286" height="620" rx="42" fill="#0b2a78"/>
+        <rect x="242" y="94" width="286" height="624" rx="41" fill="url(#rim)"/><rect x="244.500" y="96.500" width="281" height="619" rx="38.500" fill="#050507"/>
+        <g clip-path="url(#scr)"><rect x="252" y="106" width="266" height="600" fill="url(#sky)"/><circle cx="440" cy="398" r="44" fill="#fff1d6"/><path d="M252 470c50-60 92-70 136-22s84 14 130-26v284H252z" fill="#b6507f"/><path d="M252 536c60-52 120-22 160 4s72 10 106-14v180H252z" fill="#4a2f8f"/>
+          <circle cx="385" cy="126" r="7" fill="#050507"/><text x="278" y="131" font-size="13" font-weight="600" fill="#fff">10:24</text><path d="M470 121h16a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-16a3 3 0 0 1-3-3v-6a3 3 0 0 1 3-3z" fill="#fff"/>
+          <text x="385" y="240" font-size="74" font-weight="800" fill="#fff" text-anchor="middle" letter-spacing="-3">10:24</text>
+          <g><rect x="272" y="568" width="50" height="50" rx="25" fill="#fff"/><path d="M286 584h22a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4h-12l-8 6v-6a4 4 0 0 1-4-4v-10z" fill="#1f55d6"/><rect x="331" y="568" width="50" height="50" rx="25" fill="#ffc48f"/><path d="M344 586h6l3-4h8l3 4h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-24a2 2 0 0 1-2-2v-14a2 2 0 0 1 2-2z" fill="#4a2f8f"/><circle cx="357" cy="595" r="5" fill="#ffc48f"/><rect x="390" y="568" width="50" height="50" rx="25" fill="#12141c"/><path d="M410 604v-19l14-3v18" stroke="#ff8163" stroke-width="3" fill="none"/><circle cx="407" cy="604" r="4" fill="#ff8163"/><circle cx="421" cy="600" r="4" fill="#ff8163"/><rect x="449" y="568" width="50" height="50" rx="25" fill="#cfdcff"/><path d="M474 580a10 10 0 0 1 10 10c0 7-10 17-10 17s-10-10-10-17a10 10 0 0 1 10-10z" fill="#d9583a"/><circle cx="474" cy="590" r="3.500" fill="#fff"/></g></g>
+        <path d="M184 350c26-34 60-46 98-34" fill="none" stroke="#1f55d6" stroke-width="3" stroke-dasharray="3 9" stroke-linecap="round"/>
+        <g transform="rotate(7 330 328)"><rect x="286" y="294" width="92" height="74" rx="9" fill="#2b1d5c" opacity=".45"/><rect x="280" y="286" width="92" height="74" rx="9" fill="#fff"/><rect x="285" y="291" width="82" height="64" rx="6" fill="#9ed8ff"/><path d="M285 340l24-26 20 20 12-10 26 24v1a6 6 0 0 1-6 6h-70a6 6 0 0 1-6-6z" fill="#1f55d6"/><circle cx="350" cy="306" r="6" fill="#fff1d6"/></g>
+        <circle cx="297" cy="593" r="33" fill="none" stroke="#fff" stroke-width="3"/><path d="M300 596v40l9-8.500 6 13.500 7-3-6-13.500 12.500-1z" fill="#fff" stroke="#12141c" stroke-width="2.500" stroke-linejoin="round"/>
+      </svg>
+    </div>
+  </div>
+</header>
+<main>
+<section class="warn band" id="warning"><div class="in">
+  <div><h2>Windows will warn you the first time</h2><p>That is normal for a new app without a paid signing certificate. Only continue if you downloaded it from this page.</p></div>
+  <ol>
+    <li>If the browser says the file isn't commonly downloaded, open its menu in the downloads list and choose <b>Keep</b>.</li>
+    <li>Open <b>Kagami.exe</b>. If a “Windows protected your PC” message appears, click <b>More info</b>.</li>
+    <li>Click <b>Run anyway</b>. There is nothing to install.</li>
+  </ol>
+</div></section>
+
+<section class="band" id="setup"><div class="in">
+  <h2>Set up your phone once</h2>
+  <ol class="steps">
+    <li><h3>Unlock Developer options</h3><p>On the phone, open Settings, then About phone, and tap Build number seven times.</p></li>
+    <li><h3>Turn on USB debugging</h3><p>Open Settings, then System, then Developer options, and switch on USB debugging. Some brands put these menus elsewhere: search Settings for the name.</p></li>
+    <li><h3>Plug it in</h3><p>Start Kagami and connect the phone with a USB cable that carries data. Tap Allow on the phone and tick “Always allow”.</p></li>
+  </ol>
+  <p class="after"><b>No cable?</b> On Android 11 or later, choose “Use Wi-Fi instead” in the app. On the phone, open Developer options, then Wireless debugging, then “Pair device with QR code”, and scan the code on your PC. Both must be on the same Wi-Fi. If Windows asks about network access for adb, allow it on private networks.</p>
+</div></section>
+
+<section class="keys band" id="controls"><div class="in">
+  <h2>Mouse and keyboard</h2>
+  <table>
+    <tr><td>Click or drag</td><td>Tap or swipe</td></tr>
+    <tr><td>Wheel, or two-finger scroll</td><td>Scroll</td></tr>
+    <tr><td>Ctrl + wheel, or touchpad pinch</td><td>Zoom</td></tr>
+    <tr><td>Right-click or Esc</td><td>Back</td></tr>
+    <tr><td>Ctrl + 1, 2, 3</td><td>Home, recent apps, notifications</td></tr>
+    <tr><td>Ctrl + C, X, V</td><td>Copy, cut and paste between PC and phone</td></tr>
+    <tr><td>Ctrl + Up, Down</td><td>Volume</td></tr>
+    <tr><td>Ctrl + Shift + S</td><td>Screenshot, saved in Pictures</td></tr>
+    <tr><td>Drop a file on the phone</td><td>Copies it to Downloads; an .apk is installed</td></tr>
+  </table>
+</div></section>
+
+<section class="band" id="know"><div class="in">
+  <h2>Good to know</h2>
+  <dl class="list">
+    <div><dt>This is an early version</dt><dd>So far it has only been tested with a simulated phone on Windows 11, so expect some rough edges on a real one.</dd></div>
+    <div><dt>Your phone stays private</dt><dd>The picture, sound and files go directly between your PC and your phone. There is no account and no server in between.</dd></div>
+    <div><dt>Android only</dt><dd>It can't control an iPhone. Sound needs Android 11 or later.</dd></div>
+    <div><dt>Some apps show black</dt><dd>Banking and video apps can block screen sharing. Android enforces that, not Kagami.</dd></div>
+    <div><dt>Turn it off when you're done</dt><dd>USB debugging lets a computer you approve control the phone. Never tap Allow for a computer you don't trust.</dd></div>
+    <div><dt>Removing it</dt><dd>Delete Kagami.exe, then the Kagami folders in <code>%LOCALAPPDATA%</code> and <code>%APPDATA%</code>.</dd></div>
+  </dl>
+</div></section>
+</main>
+<footer class="band"><div class="in">
+  <p>To check your download, compare its SHA-256 in PowerShell with <code>Get-FileHash Kagami.exe</code>:<br><code id="sha">e3fc58b5e38dca3963737e33edb4345b0ef6b5327a7524fb70a65cd6f60a038b</code></p>
+  <p>Includes scrcpy-server by Genymobile and Android Debug Bridge by Google, both under the <a href="/licenses.txt">Apache License 2.0</a>. Kagami, Japanese for “mirror”, is not affiliated with either. Android is a trademark of Google LLC.</p>
+</div></footer>
+</body>
+</html>
