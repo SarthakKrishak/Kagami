@@ -491,7 +491,7 @@ impl App {
         if let Some(p) = &self.pairing {
             return Some(Card {
                 title: "Connect over Wi-Fi".into(),
-                body: "On the phone, open Settings › System › Developer options › Wireless debugging › Pair device with QR code, then scan this."
+                body: "On the phone, open Developer options › Wireless debugging › Pair device with QR code, then scan this."
                     .into(),
                 qr: Some(p.qr.clone()),
                 secondary: text("Cancel"),
@@ -556,8 +556,8 @@ impl App {
             title: "Connect your phone".into(),
             body: "You only need to set this up once.".into(),
             steps: vec![
-                "Open Settings › About phone and tap Build number seven times.".into(),
-                "Open Settings › System › Developer options and turn on USB debugging.".into(),
+                "Search Settings for “Build number” and tap it seven times. On Xiaomi, tap “OS version”.".into(),
+                "Search for “Developer options” and turn on USB debugging. On Xiaomi, also turn on “USB debugging (Security settings)”.".into(),
                 "Plug the phone into this PC and tap Allow on the phone.".into(),
             ],
             secondary: text("Use Wi-Fi instead"),

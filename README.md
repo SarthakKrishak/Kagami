@@ -8,8 +8,9 @@ no ads and no cloud: everything stays between the PC and the phone. *Kagami* is 
 
 ## First-time setup on the phone
 
-1. **Settings › About phone**: tap **Build number** seven times.
-2. **Settings › System › Developer options**: turn on **USB debugging**.
+1. Search Settings for **Build number** and tap it seven times (Xiaomi, Redmi and POCO: tap **OS version** or **MIUI version**).
+2. Search Settings for **Developer options**, open it and turn on **USB debugging**. On Xiaomi, Redmi and POCO, also turn
+   on **USB debugging (Security settings)** and restart the phone; without it you can see the screen but not control it.
 3. Start `Kagami.exe`, plug the phone in, and tap **Allow** on the phone (tick "Always allow").
 
 To skip the cable, choose **Use Wi-Fi instead** and scan the code from **Developer options ›
