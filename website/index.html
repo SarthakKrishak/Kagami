@@ -44,7 +44,7 @@
 
   <nav class="in" aria-label="Page">
     <a class="brand" href="/"><img src="/icon.svg" width="36" height="36" alt="">Kagami</a>
-    <a class="link" href="#setup">Set up</a><a class="link" href="#controls">Controls</a><a class="link" href="#questions">Questions</a>
+    <a class="link" href="#safe">Safety</a><a class="link" href="#setup">Set up</a><a class="link" href="#controls">Controls</a><a class="link" href="#questions">Questions</a>
     <a class="small-get" href="/Kagami.exe" download>Download</a>
   </nav>
 
@@ -55,7 +55,7 @@
       <a class="get" href="/Kagami.exe" download>
         <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.100 10.500 4v7.300H3zM11.700 3.850 21 2.500v8.800h-9.300zM3 12.600h7.500v7.300L3 18.850zM11.700 12.600H21v8.900l-9.300-1.350z"/></svg>
         Download for Windows</a>
-      <p class="fine">Free, one file, <span id="size">10 MB</span>. For any brand of Android phone, on 64-bit Windows 10 or 11. <a href="#open">Windows will show a warning</a>.</p>
+      <p class="fine">Version <span id="version">1.0</span>. Free, one file, <span id="size">10 MB</span>. For any brand of Android phone, on 64-bit Windows 10 or 11. <a href="#open">Windows will show a warning</a>.</p>
     </div>
 
     <div class="demo" id="demo" role="group" aria-label="Interactive demo: a simulated phone and its window on the PC">
@@ -141,20 +141,35 @@
   </svg>
 </div></section>
 
+<section class="safe" id="safe"><div class="in">
+  <h2>Safe to use, and easy to check</h2>
+  <p>Kagami can only do what you allow, and you can take that back at any time.</p>
+  <ul>
+    <li><h3>It stays between your devices</h3><p>The picture, sound and files go straight from your phone to your PC. There's no account and no server in between.</p></li>
+    <li><h3>Your phone asks first</h3><p>A PC can connect only after you tap Allow on the phone. To undo it, tap “Revoke USB debugging authorizations” in Developer options.</p></li>
+    <li><h3>Nothing to install on the phone</h3><p>Kagami adds no app to your phone and doesn't need root.</p></li>
+    <li><h3>No ads, no tracking</h3><p>The app goes online only to look for a newer version on this website. You can turn that off in its menu.</p></li>
+    <li><h3>The code is public</h3><p>Anyone can <a href="https://github.com/SarthakKrishak/Kagami">read how it works</a>. It's built on adb, Google's own tool, and scrcpy, a well-known open-source project.</p></li>
+    <li><h3>You can check the file</h3><p>Compare your download with the <a href="#sha">checksum below</a> and scan it with your antivirus. Kagami checks its own updates the same way before using them.</p></li>
+  </ul>
+  <p class="habits"><b>Keep it that way:</b> tap Allow only for PCs you trust, use Wi-Fi only on a network you trust, like the one at home, and turn USB debugging off when you're done.</p>
+</div></section>
+
 <section class="setup" id="setup"><div class="in">
   <div class="pick">
     <h2>Set up your phone once</h2>
-    <p>Every brand hides the same two switches somewhere different. Choose yours.</p>
-    <fieldset id="brands"><legend>Phone brand</legend></fieldset>
-    <fieldset id="ways"><legend>Connection</legend></fieldset>
+    <p>The same three steps for any brand. Android asks for them before a PC may control a phone. After that, just plug in.</p>
+    <div class="wifi">
+      <h3>Rather use Wi-Fi?</h3>
+      <p>In Kagami, choose <b>Use Wi-Fi instead</b> and plug the phone in just this once. Kagami moves it to Wi-Fi and tells you when to unplug. Do it again if the phone restarts.</p>
+    </div>
   </div>
   <div>
-    <ol class="steps" id="steps">
-      <li><h3>Unlock Developer options</h3><p>Open Settings and search for “Build number”. Tap it seven times.</p></li>
-      <li><h3>Turn on USB debugging</h3><p>Search Settings for “Developer options”, open it and switch on USB debugging.</p></li>
+    <ol class="steps">
+      <li><h3>Tap “Build number” seven times</h3><p>Open the phone's Settings and search for it. Some phones call it “OS version”.</p></li>
+      <li><h3>Turn on “USB debugging”</h3><p>Search Settings for that too. It's in Developer options, which the first step unlocked.</p></li>
       <li><h3>Plug it in</h3><p>Start Kagami and connect the phone with a USB cable that carries data. On the phone, tick “Always allow” and tap Allow.</p></li>
     </ol>
-    <p class="note">Menu names differ a little between models. If one isn't there, search Settings for its name.</p>
   </div>
 </div></section>
 
@@ -180,11 +195,14 @@
   <h2>Questions</h2>
   <div>
     <details open><summary>Which phones work?</summary><p>Kagami is made for Android phones of any brand, from Android 5 up. Sound needs Android 11 or later. This is an early version that has only been tested with a simulated phone on Windows 11, so expect some rough edges.</p></details>
-    <details><summary>I can see the screen but can't tap anything. Why?</summary><p>Some phones, mostly Xiaomi, Redmi and POCO, have a second switch in Developer options called “USB debugging (Security settings)”. Turn it on and restart the phone.</p></details>
+    <details><summary>I can see the screen but can't tap anything. Why?</summary><p>Some phones have a second switch in Developer options called “USB debugging (Security settings)”. Turn it on and restart the phone.</p></details>
+    <details><summary>Windows asks about “adb”. What is it?</summary><p>adb is Google's own tool for connecting Android phones to a PC, and Kagami uses it. Windows asks only if you connect by QR code, because adb then looks for your phone on the network. Choose Allow.</p></details>
+    <details><summary>Can I connect without any cable?</summary><p>Yes, on Android 11 or later. Choose “Use Wi-Fi instead”, then “I have no cable”. On the phone, open Developer options › Wireless debugging › Pair device with QR code. If your phone doesn't have Wireless debugging, use a cable once.</p></details>
     <details><summary>Can it control an iPhone?</summary><p>No. Apple doesn't let other computers control an iPhone.</p></details>
-    <details><summary>Does anything leave my PC?</summary><p>No. The picture, sound and files go directly between your phone and your PC. There is no account and no server in between.</p></details>
+    <details><summary>Does anything leave my PC?</summary><p>Nothing about you or your phone. The picture, sound and files go directly between your phone and your PC. Kagami only asks this website for the newest version number, and you can turn that off in its menu.</p></details>
     <details><summary>Why is one app just black?</summary><p>Banking and video apps can block screen sharing. Android enforces that, not Kagami.</p></details>
     <details><summary>Should I leave USB debugging on?</summary><p>Turn it off when you're done. It lets any computer you approve control the phone, so never tap Allow for one you don't trust.</p></details>
+    <details><summary>How do I get updates?</summary><p>When a new version is out, Kagami shows a message. Click “Update now” and it downloads, checks and restarts itself. Your settings stay as they are.</p></details>
     <details><summary>How do I remove Kagami?</summary><p>Delete Kagami.exe, then the Kagami folders in <code>%LOCALAPPDATA%</code> and <code>%APPDATA%</code>.</p></details>
   </div>
 </div></section>
@@ -197,7 +215,7 @@
     <a class="get" href="/Kagami.exe" download>Download for Windows</a>
   </div>
   <div class="in legal">
-    <p>To check your download, run <code>Get-FileHash Kagami.exe</code> in PowerShell and compare the SHA-256:<br><code id="sha">f1389b9fd63c1339eac076254e34ca34ce0c6e63d81512e985d4bb29d492638f</code></p>
+    <p>To check your download, run <code>Get-FileHash Kagami.exe</code> in PowerShell and compare the SHA-256:<br><code id="sha">e10a06dfa7fdc949cb5b48536cccff05517c86461b9201f21aaedb28e27e3112</code></p>
     <p><a href="https://github.com/SarthakKrishak/Kagami">Source code</a> · Includes scrcpy-server by Genymobile and Android Debug Bridge by Google, both under the <a href="/licenses.txt">Apache License 2.0</a>. Kagami is not affiliated with either. Android is a trademark of Google LLC. Other names belong to their owners.</p>
   </div>
 </footer>

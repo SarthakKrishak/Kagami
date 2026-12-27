@@ -40,6 +40,12 @@ pub enum Event {
     Clipboard(String),
     Toast(String),
     Paired(Result<(), String>),
+    /// The phone shows its screen but refuses clicks and typing.
+    InputBlocked,
+    UpdateFound(crate::update::Release),
+    UpdateProgress(u32),
+    /// Path of the program that now is the new version.
+    Updated(Result<PathBuf, String>),
     Wireless(String),
 }
 
@@ -179,10 +185,18 @@ impl Run {
         self.shared.keep(&console)?;
         let exited = Arc::new(AtomicBool::new(false));
         {
-            let (exited, shared) = (exited.clone(), self.shared.clone());
+            let (exited, shared, mail) = (exited.clone(), self.shared.clone(), self.mail);
+            let mut blocked = false;
             spawn("server-log", move || {
                 for line in BufReader::new(console).lines().map_while(Result::ok) {
                     let line = line.trim_end();
+                    // Android names this permission when a phone needs a second switch for clicks. From then on
+                    // the phone repeats it for every touch, so nothing more is logged.
+                    if line.contains("INJECT_EVENTS") && !std::mem::replace(&mut blocked, true) {
+                        mail.post(Event::InputBlocked);
+                    } else if blocked {
+                        continue;
+                    }
                     crate::log!("phone: {line}");
                     if let Some(e) = line.strip_prefix("[server] ERROR: ") {
                         *shared.last_error.lock().unwrap() = Some(e.to_string());
@@ -528,13 +542,18 @@ pub struct Pairing {
 impl Pairing {
     /// Shows up on the phone as "Pair device with QR code". The phone then advertises itself
     /// under the name from the code, and adb pairs using the password from the code.
-    pub fn start(mail: Mailbox) -> Pairing {
+    pub fn start(mail: Mailbox, started_adb: Arc<AtomicBool>) -> Pairing {
         let name = format!("studio-{:08x}", random_u32());
         let password = format!("{:08x}{:08x}", random_u32(), random_u32());
         let qr = format!("WIFI:T:ADB;S:{name};P:{password};;");
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         spawn("pairing", move || {
+            // An empty list ends the current session properly before adb restarts.
+            match adb::search_network(|| mail.post(Event::Devices(Vec::new()))) {
+                Ok(started) => _ = started_adb.fetch_or(started, Ordering::Relaxed),
+                Err(e) => return mail.post(Event::Paired(Err(e.to_string()))),
+            }
             while !stopped.load(Ordering::Relaxed) {
                 let found = adb::mdns_services().unwrap_or_default();
                 if let Some(s) = found.iter().find(|s| s.name == name && s.kind == "_adb-tls-pairing._tcp") {

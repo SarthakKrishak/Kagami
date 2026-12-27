@@ -1,4 +1,4 @@
-// The clickable demo (two phones that always show the same thing) and the set-up guide.
+// The clickable demo: two phones that always show the same thing.
 {
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => [...root.querySelectorAll(s)];
@@ -414,34 +414,4 @@
   }
   fit();
   addEventListener('resize', fit);
-
-  // ---- Set-up guide ----
-
-  const system = 'Settings › System › Developer options';
-  const brands = {
-    Samsung: ['Settings › About phone › Software information › Build number', 'Settings › Developer options'],
-    'Xiaomi, Redmi, POCO': ['Settings › About phone › OS version (or MIUI version)', 'Settings › Additional settings › Developer options', 'Also switch on “USB debugging (Security settings)”, then restart the phone. Without it you can see the screen but not control it.'],
-    'OnePlus, OPPO, realme': ['Settings › About device › Version › Build number', 'Settings › Additional settings or System settings › Developer options'],
-    Motorola: ['Settings › About phone › Build number', system],
-    Nothing: ['Settings › About phone › Software info › Build number', 'Search Settings for “Developer options”'],
-    'Google Pixel': ['Settings › About phone › Build number', system],
-    'Another brand': ['Search Settings for “Build number”', 'Search Settings for “Developer options”'],
-  };
-  const ways = { 'USB cable': 'usb', 'Wi-Fi': 'wifi' };
-  const choice = (box, name, items) => $(box).insertAdjacentHTML('beforeend', items.map((t, i) => `<label><input type="radio" name="${name}" id="${name}-${i}" value="${t}"${i ? '' : ' checked'}><span>${t}</span></label>`).join(''));
-  choice('#brands', 'brand', Object.keys(brands));
-  choice('#ways', 'way', Object.keys(ways));
-  function guide() {
-    const [unlock, options, extra] = brands[$('[name=brand]:checked').value];
-    const wifi = ways[$('[name=way]:checked').value] === 'wifi';
-    const path = (t) => `<span class="path">${t}</span>`;
-    $('#steps').innerHTML = `
-      <li><h3>Unlock Developer options</h3><p>${path(unlock)}Tap it seven times. The phone may ask for your PIN.</p></li>
-      <li><h3>Turn on ${wifi ? 'Wireless' : 'USB'} debugging</h3><p>${path(options)}Switch on ${wifi ? 'Wireless debugging. It needs Android 11 or later.' : 'USB debugging.'}</p>${extra ? `<p class="extra">${extra}</p>` : ''}</li>
-      ${wifi
-        ? '<li><h3>Scan the code</h3><p>Start Kagami and choose “Use Wi-Fi instead”. On the phone, open Wireless debugging, tap “Pair device with QR code” and scan the code on your PC. Both must be on the same Wi-Fi. If Windows asks about network access for adb, allow it on private networks.</p></li>'
-        : '<li><h3>Plug it in</h3><p>Start Kagami and connect the phone with a USB cable that carries data. On the phone, tick “Always allow” and tap Allow.</p></li>'}`;
-  }
-  $('#setup').addEventListener('change', guide);
-  guide();
 }

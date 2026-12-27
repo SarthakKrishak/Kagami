@@ -1,7 +1,7 @@
 //! A pretend phone for testing without hardware. It speaks the adb server protocol on its own
 //! port, behaves like scrcpy-server 5.2, streams real H.264, and logs all input it receives.
 //!
-//!   cargo run --example mock_phone -- <port> <log file> [still|moving] [unauthorized] [clip]
+//!   cargo run --example mock_phone -- <port> <log file> [still|moving] [unauthorized] [unplugged] [clip] [notaps]
 //!
 //! Then start Kagami with ANDROID_ADB_SERVER_PORT=<port>.
 
@@ -19,6 +19,12 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Variant::VARIANT;
 
+const WIFI: &str = "192.0.2.7:5555";
+const NO_TAPS: &[u8] = b"[server] ERROR: Could not invoke method\r\n\
+    java.lang.reflect.InvocationTargetException\r\n\
+    Caused by: java.lang.SecurityException: Injecting input events requires the caller (or the source of the \
+    instrumentation, if any) to have the INJECT_EVENTS permission.\r\n\tat android.os.Parcel.createExceptionOrNull\r\n";
+
 #[derive(Default)]
 struct Phone {
     log: Mutex<Option<File>>,
@@ -26,9 +32,16 @@ struct Phone {
     servers: Mutex<HashMap<String, (u32, HashMap<String, String>, Instant)>>,
     landscape: AtomicBool,
     unauthorized: AtomicBool,
+    unplugged: AtomicBool,
     moving: AtomicBool,
     /// Announce a clipboard change. Off by default: it replaces the real Windows clipboard.
     clip: AtomicBool,
+    /// Refuse touches like phones that need a second switch, and say so where the real server does.
+    notaps: AtomicBool,
+    console: Mutex<Option<TcpStream>>,
+    /// Switched to Wi-Fi with "tcpip:5555"; then also listed under its network address once connected.
+    tcpip: AtomicBool,
+    on_wifi: AtomicBool,
     /// finger position in video pixels, or u32::MAX
     finger: [AtomicU32; 2],
     generation: AtomicU32,
@@ -66,11 +79,15 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
         s.write_all(b"OKAY")?;
         let mut last = None;
         loop {
-            let un = p.unauthorized.load(Relaxed);
-            if last != Some(un) {
-                last = Some(un);
+            let (un, wifi, out) = (p.unauthorized.load(Relaxed), p.on_wifi.load(Relaxed), p.unplugged.load(Relaxed));
+            if last != Some((un, wifi, out)) {
+                last = Some((un, wifi, out));
                 let state = if un { "unauthorized" } else { "device product:stallion model:Pixel_10a device:stallion" };
-                reply(&mut s, &format!("MOCK0001               {state} transport_id:1\n"))?;
+                let mut list = if out { String::new() } else { format!("MOCK0001               {state} transport_id:1\n") };
+                if wifi {
+                    list += &format!("{WIFI}         {state} transport_id:2\n");
+                }
+                reply(&mut s, &list)?;
             }
             thread::sleep(Duration::from_millis(100));
         }
@@ -85,7 +102,9 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
     }
     if req.starts_with("host:connect:") {
         s.write_all(b"OKAY")?;
-        return reply(&mut s, "failed to connect");
+        let ok = p.tcpip.load(Relaxed) && req.ends_with(WIFI);
+        p.on_wifi.fetch_or(ok, Relaxed);
+        return reply(&mut s, if ok { "connected" } else { "failed to connect" });
     }
     if req.starts_with("host:transport:") {
         s.write_all(b"OKAY")?;
@@ -99,6 +118,7 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
         let scid = opts.get("scid").cloned().unwrap_or_default();
         p.servers.lock().unwrap().insert(format!("scrcpy_{scid}"), (0, opts, Instant::now()));
         s.write_all(b"[server] INFO: Device: [Google] google Pixel 10a (Android 16)\r\n")?;
+        *p.console.lock().unwrap() = s.try_clone().ok();
         let _ = s.read(&mut [0; 1]); // until the client hangs up
         p.log("SERVER-CLOSED");
         return Ok(());
@@ -133,6 +153,11 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
     match req.as_str() {
         "exec:screencap -p" => s.write_all(b"\x89PNG\r\n\x1a\nmock"),
         r if r.starts_with("shell:pm install") => s.write_all(b"Success\n"),
+        r if r.starts_with("shell:ip ") => s.write_all(b"    inet 192.0.2.7/24 brd 192.0.2.255 scope global wlan0\n"),
+        "tcpip:5555" => {
+            p.tcpip.store(true, Relaxed);
+            s.write_all(b"restarting in TCP mode port: 5555\n")
+        }
         _ => Ok(()),
     }
 }
@@ -208,6 +233,12 @@ fn controls(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
                 let (x, y) = (n(9), n(13));
                 let (w, h) = (u16::from_be_bytes([b[17], b[18]]), u16::from_be_bytes([b[19], b[20]]));
                 p.log(format!("TOUCH action={} id={id} x={x} y={y} of={w}x{h}", b[0]));
+                if p.notaps.load(Relaxed) {
+                    if let Some(c) = p.console.lock().unwrap().as_mut() {
+                        c.write_all(NO_TAPS)?;
+                    }
+                    continue;
+                }
                 let on = b[0] != 1;
                 p.finger[0].store(if on { x } else { u32::MAX }, Relaxed);
                 p.finger[1].store(y, Relaxed);
@@ -417,16 +448,17 @@ fn main() {
     p.finger[0].store(u32::MAX, Relaxed);
     *p.log.lock().unwrap() = args.get(1).map(|f| File::create(f).unwrap());
     p.clip.store(args.iter().any(|a| a == "clip"), Relaxed);
+    p.notaps.store(args.iter().any(|a| a == "notaps"), Relaxed);
     p.moving.store(!args.iter().any(|a| a == "still"), Relaxed);
-    if args.iter().any(|a| a == "unauthorized") {
-        // The user taps "Allow" after a few seconds.
-        p.unauthorized.store(true, Relaxed);
-        let q = p.clone();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_secs(6));
-            q.unauthorized.store(false, Relaxed);
-        });
-    }
+    // The user taps "Allow", or plugs the phone in, after a few seconds.
+    p.unauthorized.store(args.iter().any(|a| a == "unauthorized"), Relaxed);
+    p.unplugged.store(args.iter().any(|a| a == "unplugged"), Relaxed);
+    let q = p.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(6));
+        q.unauthorized.store(false, Relaxed);
+        q.unplugged.store(false, Relaxed);
+    });
     let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
     for s in l.incoming().flatten() {
         let p = p.clone();

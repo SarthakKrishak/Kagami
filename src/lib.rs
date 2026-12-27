@@ -13,6 +13,7 @@ pub mod layout;
 pub mod session;
 pub mod sps;
 pub mod ui;
+pub mod update;
 
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};

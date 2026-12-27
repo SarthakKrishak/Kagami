@@ -7,6 +7,7 @@ use crate::gfx::{Gfx, Layer};
 use crate::layout::{Hit, Layout, MIN_LONG};
 use crate::session::*;
 use crate::ui::{paint_bar, paint_body, BarState, Card};
+use crate::update::{self, Stage};
 use crate::{adb, clipboard, decoder, keymap, log};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -32,6 +33,8 @@ const TIMER_TOAST: usize = 1;
 const TIMER_PINCH: usize = 2;
 const TIMER_BAR: usize = 3;
 const TIMER_RETRY: usize = 4;
+const TIMER_UPDATE: usize = 5;
+const UPDATE_EVERY: u32 = 12 * 60 * 60 * 1000;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -90,6 +93,14 @@ struct App {
     failure: Option<String>,
     pairing: Option<Pairing>,
     pairing_problem: Option<String>,
+    /// Move the phone to Wi-Fi as soon as it is connected by cable.
+    wifi_next: bool,
+    /// The phone refuses clicks: told once per phone, and whether that card is still open.
+    blocked_told: bool,
+    blocked: bool,
+    update: Stage,
+    /// Start this program after closing: the new version.
+    restart_as: Option<PathBuf>,
     help: bool,
     seeking: Option<Arc<AtomicBool>>,
 
@@ -112,8 +123,12 @@ pub fn run() {
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("Kagami.App"));
 
         // Opening the app twice brings the first window forward.
-        let _one = CreateMutexW(None, false, w!("Kagami.SingleInstance"));
-        if GetLastError() == ERROR_ALREADY_EXISTS && std::env::var_os("KAGAMI_DATA").is_none() {
+        let name = match std::env::var("KAGAMI_DATA") {
+            Ok(dir) => format!("Kagami.{}", dir.replace('\\', "/")), // tests run beside the real one
+            Err(_) => "Kagami.SingleInstance".into(),
+        };
+        let one = CreateMutexW(None, false, &HSTRING::from(name));
+        if GetLastError() == ERROR_ALREADY_EXISTS {
             if let Ok(w) = FindWindowW(CLASS, None) {
                 let _ = ShowWindow(w, SW_RESTORE);
                 let _ = SetForegroundWindow(w);
@@ -165,7 +180,15 @@ pub fn run() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        APP.with(|a| a.borrow_mut().take());
+        let restart_as = APP.with(|a| a.borrow_mut().take()).and_then(|a| a.restart_as.clone());
+        if let Some(exe) = restart_as {
+            if let Ok(one) = one {
+                let _ = CloseHandle(one); // or the new version would think the app is already open
+            }
+            if let Err(e) = std::process::Command::new(exe).spawn() {
+                log!("starting the new version: {e}");
+            }
+        }
     }
 }
 
@@ -233,6 +256,7 @@ const M_HELP: usize = 19;
 const M_DISCONNECT: usize = 20;
 const M_RECONNECT: usize = 21;
 const M_QUIT: usize = 22;
+const M_UPDATES: usize = 23;
 const M_QUALITY: usize = 30;
 const M_DEVICE: usize = 100;
 
@@ -267,6 +291,11 @@ impl App {
             failure: None,
             pairing: None,
             pairing_problem: None,
+            wifi_next: false,
+            blocked_told: false,
+            blocked: false,
+            update: Stage::None,
+            restart_as: None,
             help: false,
             seeking: None,
             hover: Hit::Nothing,
@@ -299,7 +328,17 @@ impl App {
             let _ = ShowWindow(self.hwnd, SW_SHOW);
         }
         log!("window open");
+        adb::set_search_network(self.cfg.paired);
         watch_devices(self.mail, self.started_adb.clone());
+        update::clean_up();
+        self.look_for_update(false);
+    }
+
+    fn look_for_update(&self, answer: bool) {
+        if self.cfg.updates {
+            update::check(self.mail, answer);
+            unsafe { SetTimer(Some(self.hwnd), TIMER_UPDATE, UPDATE_EVERY, None) };
+        }
     }
 
     // ---- Window geometry and painting ----
@@ -476,6 +515,33 @@ impl App {
 
     fn make_card(&self) -> Option<Card> {
         let text = |t: &str| Some(t.to_string());
+        match &self.update {
+            Stage::None => {}
+            Stage::Offered(r) => {
+                return Some(Card {
+                    title: format!("Kagami {} is ready", update::short(&r.version)),
+                    body: format!(
+                        "You have version {}.\n\nKagami downloads the new one, checks it and restarts. Your settings stay as they are.",
+                        update::current()
+                    ),
+                    primary: text("Update now"),
+                    secondary: text("Later"),
+                    ..Default::default()
+                })
+            }
+            Stage::Installing(percent) => {
+                return Some(Card { title: "Updating Kagami…".into(), body: format!("{percent}% downloaded"), ..Default::default() })
+            }
+            Stage::Failed(e) => {
+                return Some(Card {
+                    title: "Couldn't update".into(),
+                    body: format!("{e}\n\nThis version keeps working. You can also get the new one from the website."),
+                    primary: text("Open the website"),
+                    secondary: text("Later"),
+                    ..Default::default()
+                })
+            }
+        }
         if self.help {
             return Some(Card {
                 title: "Shortcuts".into(),
@@ -491,10 +557,21 @@ impl App {
         if let Some(p) = &self.pairing {
             return Some(Card {
                 title: "Connect over Wi-Fi".into(),
-                body: "On the phone, open Developer options › Wireless debugging › Pair device with QR code, then scan this."
+                body: "On the phone, open Developer options › Wireless debugging › Pair device with QR code, then scan this. \
+                       It needs Android 11 or later.\n\nIf Windows asks about adb, choose Allow: that lets it find your phone."
                     .into(),
                 qr: Some(p.qr.clone()),
                 secondary: text("Cancel"),
+                ..Default::default()
+            });
+        }
+        if self.blocked {
+            return Some(Card {
+                title: "Clicks are blocked".into(),
+                body: "This phone shows its screen but blocks clicks from a PC.\n\nIn Developer options, also turn on \
+                       “USB debugging (Security settings)”, then restart the phone."
+                    .into(),
+                primary: text("OK"),
                 ..Default::default()
             });
         }
@@ -553,14 +630,20 @@ impl App {
             return Some(Card { title: "Connecting…".into(), ..Default::default() });
         }
         Some(Card {
-            title: "Connect your phone".into(),
-            body: "You only need to set this up once.".into(),
+            title: if self.wifi_next { "Connect over Wi-Fi" } else { "Connect your phone" }.into(),
+            body: if self.wifi_next {
+                "Use a cable just this once. Kagami then moves your phone to Wi-Fi and tells you when to unplug."
+            } else {
+                "You only need to set this up once."
+            }
+            .into(),
             steps: vec![
-                "Search Settings for “Build number” and tap it seven times. On Xiaomi, tap “OS version”.".into(),
-                "Search for “Developer options” and turn on USB debugging. On Xiaomi, also turn on “USB debugging (Security settings)”.".into(),
+                "In the phone's Settings, search for “Build number” and tap it seven times. Some phones call it “OS version”.".into(),
+                "Search Settings for “USB debugging” and turn it on.".into(),
                 "Plug the phone into this PC and tap Allow on the phone.".into(),
             ],
-            secondary: text("Use Wi-Fi instead"),
+            primary: if self.wifi_next { text("I have no cable") } else { None },
+            secondary: text(if self.wifi_next { "Back" } else { "Use Wi-Fi instead" }),
             ..Default::default()
         })
     }
@@ -592,6 +675,13 @@ impl App {
     fn decide(&mut self) {
         if self.session.is_none() && !self.paused_by_user && self.failure.is_none() && self.failures == 0 {
             if let Some(d) = self.choose() {
+                self.connect(d);
+            }
+        }
+        // A phone that just moved to Wi-Fi is listed there a moment later; only then leave the cable.
+        let picked = self.devices.iter().find(|d| d.ready() && Some(&d.serial) == self.chosen.as_ref()).cloned();
+        if let (Some(d), Some(s)) = (picked, &self.session) {
+            if s.device.serial != d.serial {
                 self.connect(d);
             }
         }
@@ -632,6 +722,7 @@ impl App {
 
     fn disconnect(&mut self) {
         self.session = None;
+        self.blocked = false;
         self.video = None;
         self.touching = false;
         self.pinch = None;
@@ -658,6 +749,7 @@ impl App {
                     self.failures = 0;
                     self.failure = None;
                     self.paused_by_user = false;
+                    self.blocked_told = false;
                 }
                 let gone = |s: &Session| !self.devices.iter().any(|d| d.ready() && d.serial == s.device.serial);
                 if self.session.as_ref().is_some_and(gone) {
@@ -688,6 +780,10 @@ impl App {
                     unsafe { SetTimer(Some(self.hwnd), TIMER_BAR, 3000, None) };
                     self.update_bar();
                     self.sync_clipboard();
+                    let on_usb = self.session.as_ref().is_some_and(|s| !s.device.wireless());
+                    if std::mem::take(&mut self.wifi_next) && on_usb {
+                        self.command(M_WIRELESS);
+                    }
                 }
             }
             Event::Ended { session, reason } => {
@@ -711,18 +807,44 @@ impl App {
             Event::Toast(t) => self.show_toast(t),
             Event::Paired(r) => {
                 self.pairing = None;
+                if r.is_ok() {
+                    self.cfg.paired = true;
+                    self.cfg.save();
+                }
                 self.pairing_problem = r.err();
                 self.paused_by_user = false;
                 self.decide();
+            }
+            Event::UpdateFound(r) => {
+                if matches!(self.update, Stage::None) {
+                    self.cancel_touch();
+                    self.update = Stage::Offered(r);
+                    self.refresh_card();
+                }
+            }
+            Event::UpdateProgress(p) => {
+                if matches!(self.update, Stage::Installing(_)) {
+                    self.update = Stage::Installing(p);
+                    self.refresh_card();
+                }
+            }
+            Event::Updated(Ok(exe)) => {
+                self.restart_as = Some(exe);
+                self.post(WM_CLOSE, 0);
+            }
+            Event::Updated(Err(e)) => {
+                self.update = Stage::Failed(e);
+                self.refresh_card();
+            }
+            Event::InputBlocked => {
+                self.blocked = !std::mem::replace(&mut self.blocked_told, true);
+                self.refresh_card();
             }
             Event::Wireless(addr) => {
                 self.show_toast("Now on Wi-Fi. You can unplug the cable.".into());
                 self.cfg.wifi = addr.clone();
                 self.cfg.save();
                 self.chosen = Some(addr);
-                if self.session.as_ref().is_some_and(|s| !s.device.wireless()) {
-                    self.disconnect();
-                }
                 self.failures = 0;
                 self.failure = None;
                 self.decide();
@@ -929,6 +1051,7 @@ impl App {
                 add(menu, M_RECONNECT, "Connect", self.devices.iter().any(Device::ready), false)?;
             }
             line()?;
+            add(menu, M_UPDATES, &format!("Tell me about new versions\tYou have {}", update::current()), true, self.cfg.updates)?;
             add(menu, M_HELP, "Shortcuts", true, false)?;
             add(menu, M_QUIT, "Quit", true, false)?;
             Ok(menu)
@@ -972,7 +1095,7 @@ impl App {
             }
             M_PAIR => {
                 self.pairing_problem = None;
-                self.pairing = Some(Pairing::start(self.mail));
+                self.pairing = Some(Pairing::start(self.mail, self.started_adb.clone()));
                 self.refresh_card();
             }
             M_DISCONNECT => {
@@ -981,6 +1104,10 @@ impl App {
                 self.decide();
             }
             M_RECONNECT => self.reconnect(),
+            M_UPDATES => {
+                self.cfg.updates = !self.cfg.updates;
+                self.look_for_update(true);
+            }
             M_HELP => {
                 self.help = true;
                 self.refresh_card();
@@ -1058,12 +1185,28 @@ impl App {
         if offered.is_none() {
             return;
         }
-        if self.help {
+        let setting_up = !card.steps.is_empty();
+        if !matches!(self.update, Stage::None) {
+            match std::mem::take(&mut self.update) {
+                Stage::Offered(r) if hit == Hit::Primary => {
+                    self.update = Stage::Installing(0);
+                    update::install(r, self.mail);
+                }
+                Stage::Failed(_) if hit == Hit::Primary => unsafe {
+                    ShellExecuteW(None, w!("open"), &HSTRING::from(update::site()), None, None, SW_SHOWNORMAL);
+                },
+                _ => {}
+            }
+        } else if self.help {
             self.help = false;
         } else if self.pairing.take().is_some() || (self.pairing_problem.is_some() && hit == Hit::Secondary) {
             self.pairing_problem = None;
-        } else if self.pairing_problem.is_some() || hit == Hit::Secondary {
+        } else if self.pairing_problem.is_some() || (setting_up && hit == Hit::Primary) {
             return self.command(M_PAIR);
+        } else if self.blocked {
+            self.blocked = false;
+        } else if setting_up {
+            self.wifi_next = !self.wifi_next;
         } else {
             return self.reconnect();
         }
@@ -1244,6 +1387,7 @@ impl App {
                     }
                     TIMER_PINCH => self.end_zoom(),
                     TIMER_BAR => self.bar_hold = false,
+                    TIMER_UPDATE => self.look_for_update(false),
                     TIMER_RETRY if self.session.is_none() && self.failure.is_none() && !self.paused_by_user => {
                         if let Some(d) = self.choose() {
                             self.connect(d);

@@ -2,20 +2,24 @@
 
 Use your Android phone from a phone-shaped window on Windows: see the screen, tap, type, hear
 audio, copy and paste, and drop files onto it. Works over USB or Wi-Fi. Free, with no account,
-no ads and no cloud: everything stays between the PC and the phone. *Kagami* is Japanese for "mirror".
+no ads and no cloud: the picture, sound and files stay between the PC and the phone. *Kagami* is Japanese for "mirror".
 
-**Status:** early version. So far it has only been tested with a simulated phone on Windows 11.
+**Version 1.0.** So far it has only been tested with a simulated phone on Windows 11.
 
 ## First-time setup on the phone
 
-1. Search Settings for **Build number** and tap it seven times (Xiaomi, Redmi and POCO: tap **OS version** or **MIUI version**).
-2. Search Settings for **Developer options**, open it and turn on **USB debugging**. On Xiaomi, Redmi and POCO, also turn
-   on **USB debugging (Security settings)** and restart the phone; without it you can see the screen but not control it.
+1. In the phone's Settings, search for **Build number** and tap it seven times. Some phones call it **OS version**.
+2. Search Settings for **USB debugging** and turn it on.
 3. Start `Kagami.exe`, plug the phone in, and tap **Allow** on the phone (tick "Always allow").
 
-To skip the cable, choose **Use Wi-Fi instead** and scan the code from **Developer options ›
-Wireless debugging › Pair device with QR code**. The first time, Windows may ask whether `adb.exe`
-may use the network: allow it on private networks.
+If the picture shows but clicks do nothing, the phone has a second switch in Developer options, **USB debugging
+(Security settings)**. Kagami says so when that happens.
+
+**Wi-Fi:** choose **Use Wi-Fi instead** and plug the phone in once. Kagami moves it to Wi-Fi and says when to unplug.
+
+**No cable at all** (Android 11 or later): choose **Use Wi-Fi instead**, then **I have no cable**, and scan the code from
+**Developer options › Wireless debugging › Pair device with QR code**. Only this way makes adb search the network, so
+Windows Firewall asks about `adb.exe` the first time: allow it.
 
 ## Using it
 
@@ -39,6 +43,15 @@ when the mouse is above the phone. The keys on the right edge are power and volu
 Text copied on the PC is offered to the phone when you switch to the window, and text copied on the
 phone goes to the PC. Text that a password manager marks as private is only sent if you press Ctrl+V.
 
+## Safety
+
+- A PC can connect only after you tap **Allow** on the phone. Undo it with **Revoke USB debugging authorizations** in
+  Developer options, and turn USB debugging off when you're done.
+- Kagami adds no app to the phone and doesn't need root.
+- The app goes online only to read [latest.txt](website/latest.txt) from its website and, if you click **Update now**, to
+  download the new version. Turn that off with **Tell me about new versions** in the menu.
+- **Switch to Wi-Fi** uses adb's older network mode, which isn't encrypted. Use it only on a network you trust.
+
 ## Limits
 
 - Android only. Apple does not allow other computers to control an iPhone.
@@ -61,6 +74,13 @@ Needs Rust and the Visual Studio C++ tools (both free):
 This makes `dist\Kagami.exe`, one file with everything inside, and updates the copy on the
 website in `website\`. Commit and push that folder to
 update the site: on Vercel, the project uses this repository with `website` as its root directory.
+
+### Releasing a new version
+
+1. Raise `version` in `Cargo.toml`, for example to `1.1.0`.
+2. Run `.\build.ps1`. It also updates the version, size and checksum on the website.
+3. Commit and push. Once the website is updated, running copies of Kagami offer the new version within 12 hours, or the
+   next time they start.
 
 `examples\mock_phone.rs` is a pretend phone for testing without hardware. Settings and `log.txt` are
 in `%APPDATA%\Kagami`.

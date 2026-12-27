@@ -6,7 +6,9 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -59,14 +61,44 @@ fn connect() -> io::Result<TcpStream> {
     Ok(s)
 }
 
+/// Whether adb looks for phones on the local network. Only phones paired by QR code need that, and it
+/// makes Windows Firewall ask about adb.exe, so it stays off until someone pairs that way.
+static SEARCH_NETWORK: AtomicBool = AtomicBool::new(false);
+static STARTING: Mutex<()> = Mutex::new(());
+
+pub fn set_search_network(on: bool) {
+    SEARCH_NETWORK.store(on, Ordering::Relaxed);
+}
+
+/// Makes adb look for phones on the local network, restarting it if it runs without that.
+/// Returns true if this call started adb.
+pub fn search_network(before_restart: impl FnOnce()) -> io::Result<bool> {
+    set_search_network(true);
+    if host("host:mdns:check").is_ok_and(|r| !r.starts_with("ERROR")) {
+        return Ok(false);
+    }
+    before_restart();
+    kill_server();
+    let begin = Instant::now();
+    while connect().is_ok() && begin.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ensure_server()
+}
+
 /// Starts the adb server if none is running. Returns true if this call started it.
 pub fn ensure_server() -> io::Result<bool> {
+    let _one_at_a_time = STARTING.lock().unwrap();
     if connect().is_ok() {
         return Ok(false);
     }
     let dir = adb_dir();
     unpack(&dir).map_err(|e| err(format!("Couldn't unpack adb into {}: {e}", dir.display())))?;
-    let status = Command::new(dir.join("adb.exe")).arg("start-server").creation_flags(CREATE_NO_WINDOW).status()?;
+    let status = Command::new(dir.join("adb.exe"))
+        .arg("start-server")
+        .env("ADB_MDNS", if SEARCH_NETWORK.load(Ordering::Relaxed) { "1" } else { "0" })
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()?;
     connect().map_err(|e| err(format!("adb did not start ({status}): {e}")))?;
     Ok(true)
 }

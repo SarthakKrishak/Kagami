@@ -34,12 +34,16 @@ New-Item -ItemType Directory $dist -Force | Out-Null
 $exe = Join-Path $dist 'Kagami.exe'
 Copy-Item "$root\target\release\Kagami.exe" $exe -Force
 
-# The website offers this exact file, so its size and checksum are updated along with it.
+# The website offers this exact file, so its version, size and checksum are updated along with it.
+# Installed copies read latest.txt and offer the update when its version is higher than theirs.
 Copy-Item $exe "$root\website\Kagami.exe" -Force
 $page = "$root\website\index.html"
 $html = [IO.File]::ReadAllText($page)
 $size = '{0:N0} MB' -f ((Get-Item $exe).Length / 1MB)
 $hash = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+$version = (Select-String -Path "$root\Cargo.toml" -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+[IO.File]::WriteAllText("$root\website\latest.txt", "version=$version`nsha256=$hash`n")
+$html = $html -replace '(<span id="version">)[^<]*', "`${1}$($version -replace '^(\d+\.\d+)\.0$', '$1')"
 $html = $html -replace '(<span id="size">)[^<]*', "`${1}$size" -replace '(<code id="sha">)[^<]*', "`${1}$hash"
 [IO.File]::WriteAllText($page, $html)
 

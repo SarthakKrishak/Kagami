@@ -41,6 +41,10 @@ pub struct Config {
     pub last_serial: String,
     /// ip:port of a phone previously used over Wi-Fi.
     pub wifi: String,
+    /// A phone was paired by QR code. adb finds those by searching the local network.
+    pub paired: bool,
+    /// Look for new versions of the app.
+    pub updates: bool,
 }
 
 impl Default for Config {
@@ -55,6 +59,8 @@ impl Default for Config {
             aspect: (1080, 2424),
             last_serial: String::new(),
             wifi: String::new(),
+            paired: false,
+            updates: true,
         }
     }
 }
@@ -101,6 +107,8 @@ impl Config {
                 }
                 "last_serial" => c.last_serial = v.into(),
                 "wifi" => c.wifi = v.into(),
+                "paired" => c.paired = v == "1",
+                "updates" => c.updates = v != "0",
                 _ => {}
             }
         }
@@ -109,7 +117,7 @@ impl Config {
 
     fn to_text(&self) -> String {
         let mut s = format!(
-            "quality={}\naudio={}\nscreen_off={}\ntopmost={}\nsize={}\naspect={},{}\nlast_serial={}\nwifi={}\n",
+            "quality={}\naudio={}\nscreen_off={}\ntopmost={}\nsize={}\naspect={},{}\nlast_serial={}\nwifi={}\npaired={}\nupdates={}\n",
             self.quality.name(),
             self.audio as u8,
             self.screen_off as u8,
@@ -118,7 +126,9 @@ impl Config {
             self.aspect.0,
             self.aspect.1,
             self.last_serial,
-            self.wifi
+            self.wifi,
+            self.paired as u8,
+            self.updates as u8
         );
         if let Some((x, y)) = self.pos {
             s += &format!("pos={x},{y}\n");
@@ -148,6 +158,8 @@ mod tests {
             aspect: (720, 1600),
             last_serial: "ABC".into(),
             wifi: "192.168.1.7:5555".into(),
+            paired: true,
+            updates: false,
         };
         assert_eq!(Config::parse(&c.to_text()), c);
     }
