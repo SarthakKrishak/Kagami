@@ -3,14 +3,18 @@
 use crate::adb::Device;
 use crate::config::{Config, Quality};
 use crate::control::*;
+use crate::files::{self, Kind, Panel, Saving, Spot, View};
 use crate::gfx::{self, Gfx, Layer, Popup};
-use crate::layout::{Hit, Layout, MIN_LONG};
+use crate::layout::{Hit, Layout, Strip, MIN_LONG};
+use crate::link::{AppInfo, CallState, Link};
 use crate::menu::{self, Entry, Menu, Row};
+use crate::notify::{self, Bell, Notice, Tray, Watch, WM_TRAY};
 use crate::session::*;
 use crate::ui::{paint_bar, paint_body, BarState, Card};
 use crate::update::{self, Stage};
 use crate::{adb, clipboard, decoder, keymap, log};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,6 +52,10 @@ const TIMER_CURSOR: usize = 6;
 const TIMER_TURN: usize = 7;
 const TIMER_EVENTS: usize = 8;
 const TIMER_TYPED: usize = 9;
+const TIMER_LINK: usize = 10;
+const TIMER_CALL: usize = 11;
+const TIMER_RING: usize = 12;
+const TIMER_NOTICE: usize = 13;
 const UPDATE_EVERY: u32 = 12 * 60 * 60 * 1000;
 
 thread_local! {
@@ -94,6 +102,18 @@ struct OpenMenu {
     /// The corner it hangs from, on the screen: its top right one, or its top left one.
     corner: (i32, i32),
     right: bool,
+}
+
+/// A phone call, as far as this PC is concerned.
+#[derive(Default)]
+struct Call {
+    state: CallState,
+    can_talk: bool,
+    since: Option<Instant>,
+    /// This PC takes part, or is about to.
+    talking: bool,
+    joining: bool,
+    muted: bool,
 }
 
 struct App {
@@ -144,6 +164,25 @@ struct App {
     restart_as: Option<PathBuf>,
     help: bool,
     seeking: Option<Arc<AtomicBool>>,
+
+    /// Kagami's own program on the phone, which phone it is, and when it started.
+    link: Option<Link>,
+    link_id: u32,
+    link_since: Instant,
+    call: Call,
+    /// Who the last notification about a call named, and when.
+    caller: Option<(String, Instant)>,
+    watch: Option<Watch>,
+    bell: Bell,
+    /// Names and icons of apps, and notifications waiting for them.
+    apps: HashMap<String, AppInfo>,
+    waiting: Vec<Notice>,
+    /// The app whose notification was shown last. Clicking that opens it.
+    noticed: Option<String>,
+    files: Option<Panel>,
+    saving: Option<Saving>,
+    /// What was copied last, and how that went.
+    saved: (Vec<PathBuf>, String),
 
     hover: Hit,
     pressed: Hit,
@@ -282,6 +321,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         pick_files(hwnd);
         return LRESULT(0);
     }
+    if msg == WM_TRAY {
+        // Restoring the window sends it messages of its own, so the app must not be borrowed then.
+        if let Some(what) = notify::tray_event(lp.0) {
+            notify::to_front(hwnd);
+            if what == Tray::Notification {
+                APP.with(|a| a.borrow_mut().as_mut().map(App::open_noticed));
+            }
+        }
+        return LRESULT(0);
+    }
     // The app is already borrowed when Windows calls back in the middle of one of our own calls
     // (for example while moving the window). Those messages need no handling of ours.
     dispatch(hwnd, msg, wp, lp, App::handle)
@@ -379,7 +428,9 @@ const M_DOWNLOADS: usize = 25;
 const M_LINK: usize = 26;
 const M_FULL: usize = 27;
 const M_POWER: usize = 28;
+const M_FILES: usize = 29;
 const M_QUALITY: usize = 30;
+const M_NOTICES: usize = 33;
 const M_DEVICE: usize = 100;
 
 const QUALITIES: [(Quality, &str); 3] =
@@ -427,6 +478,19 @@ impl App {
             restart_as: None,
             help: false,
             seeking: None,
+            link: None,
+            link_id: 0,
+            link_since: Instant::now(),
+            call: Call::default(),
+            caller: None,
+            watch: None,
+            bell: Bell::new(hwnd),
+            apps: HashMap::new(),
+            waiting: Vec::new(),
+            noticed: None,
+            files: None,
+            saving: None,
+            saved: (Vec::new(), String::new()),
             hover: Hit::Nothing,
             pressed: Hit::Nothing,
             bar_hold: false,
@@ -544,6 +608,10 @@ impl App {
             }
             at
         };
+        self.layout.strip = self.strip();
+        if let Some(p) = &mut self.files {
+            p.set_area(self.layout.card_area());
+        }
         let (w, h) = self.layout.win;
         unsafe {
             let _ = SetWindowPos(self.hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -579,6 +647,7 @@ impl App {
 
     fn paint_body(&mut self) {
         let l = &self.layout;
+        let about = self.about_files();
         let mut g = self.gfx.lock().unwrap();
         let r = if l.full && !l.card {
             g.hide_body();
@@ -587,7 +656,8 @@ impl App {
             // The keys on the right stick out of the frame.
             let size = (if l.full { l.body.w } else { l.win.0 } as u32, l.body.h as u32);
             g.paint(Layer::Body, (l.body.x, l.body.y), size, l.scale, |dc, dw| {
-                paint_body(dc, dw, l, self.hover, self.pressed, self.card.as_ref())
+                let files = self.files.as_ref().map(|p| (p, about.as_str()));
+                paint_body(dc, dw, l, self.hover, self.pressed, self.card.as_ref(), files)
             })
         };
         g.commit();
@@ -600,7 +670,9 @@ impl App {
             (Some(s), Some(_)) => s.device.name(),
             _ => "Kagami".into(),
         };
+        let (who, how) = self.call_words();
         let state = BarState {
+            call: (self.layout.strip != Strip::None).then_some((&who, &how, self.call.muted)),
             title: &title,
             toast: self.toast.as_deref(),
             hover: self.hover_on_bar().unwrap_or(Hit::Nothing),
@@ -618,13 +690,18 @@ impl App {
 
     fn hover_on_bar(&self) -> Option<Hit> {
         use Hit::*;
-        matches!(self.hover, Bar | Close | Minimize | Full | Send | Rotate | Back | Home | Recents | Menu).then_some(self.hover)
+        let on_bar = matches!(
+            self.hover,
+            Bar | Close | Minimize | Full | Send | Rotate | Back | Home | Recents | Menu | Answer | HangUp | Talk | Mute | HandBack
+        );
+        on_bar.then_some(self.hover)
     }
 
     fn update_bar(&mut self) {
         let used = self.hover_on_bar().is_some() || self.menu.is_some();
-        self.layout.bar_out = self.full && used;
-        let show = used || self.toast.is_some() || !self.full && (self.card.is_some() || self.bar_hold);
+        let call = self.layout.strip != Strip::None;
+        self.layout.bar_out = self.full && (used || self.layout.strip == Strip::Ringing);
+        let show = used || self.layout.bar_out || self.toast.is_some() || !self.full && (self.card.is_some() || self.bar_hold || call);
         self.gfx.lock().unwrap().fade_bar(if show { 1.0 } else { 0.0 });
     }
 
@@ -780,7 +857,7 @@ impl App {
             return Some(Card {
                 title: "Shortcuts".into(),
                 body: "F11   Full screen, Esc to leave\nCtrl + Shift + R   Rotate\nF10   Menu\nCtrl + 1   Home\nCtrl + 2   Recent apps\nCtrl + 3   Notifications\nEsc or right-click   Back\nMiddle-click   Home\n\
-                       Ctrl + wheel   Zoom in or out\nCtrl + C / X / V   Copy, cut, paste\nCtrl + Shift + O   Send files\nCtrl + ↑ / ↓   Volume\n\
+                       Ctrl + wheel   Zoom in or out\nCtrl + C / X / V   Copy, cut, paste\nCtrl + Shift + O   Send files\nCtrl + Shift + F   Get files\nCtrl + ↑ / ↓   Volume\n\
                        Ctrl + plus / minus   Window size\nCtrl + 0   Default size\nCtrl + Shift + S   Screenshot\n\n\
                        Send files by dropping them here, or copy them (or a picture) and press Ctrl + V. They land in Downloads; \
                        an .apk is installed."
@@ -808,6 +885,17 @@ impl App {
                        Then restart the phone."
                     .into(),
                 primary: text("OK"),
+                ..Default::default()
+            });
+        }
+        if let (Some(p), Some(_)) = (&self.files, self.video) {
+            let show = p.chosen.is_empty() && !self.saved.0.is_empty();
+            let busy = self.saving.is_some();
+            return Some(Card {
+                primary: if busy { None } else { text(if show { "Show in folder" } else { "Save to this PC" }) },
+                secondary: text(if busy { "Stop" } else { "Close" }),
+                off: !show && p.chosen.is_empty(),
+                files: true,
                 ..Default::default()
             });
         }
@@ -975,6 +1063,7 @@ impl App {
         self.session = None;
         self.blocked = false;
         (self.video, self.resuming) = (None, None);
+        self.files = None;
         self.typed.clear();
         self.held.clear();
         self.touching = false;
@@ -1023,6 +1112,7 @@ impl App {
                 if self.session.as_ref().is_some_and(gone) {
                     self.disconnect();
                     self.turn = None;
+                    self.unlink();
                 }
                 self.decide();
             }
@@ -1060,6 +1150,8 @@ impl App {
                     self.cfg.save();
                     self.bar_hold = true;
                     unsafe { SetTimer(Some(self.hwnd), TIMER_BAR, 3000, None) };
+                    // Not at once: the picture comes first.
+                    unsafe { SetTimer(Some(self.hwnd), TIMER_LINK, 700, None) };
                     self.update_bar();
                     self.sync_clipboard();
                     let on_usb = self.session.as_ref().is_some_and(|s| !s.device.wireless());
@@ -1156,6 +1248,59 @@ impl App {
                 self.forgive();
                 self.decide();
             }
+            Event::Call { state, can_talk } => self.call_changed(state, can_talk),
+            Event::Talking(on) => self.talking_changed(on),
+            Event::LinkLost(id) => {
+                if self.link.is_some() && id == self.link_id {
+                    self.link = None;
+                    self.call_changed(CallState::None, false);
+                    // One that ended at once would do so again.
+                    if self.video.is_some() && self.link_since.elapsed().as_secs() > 30 {
+                        unsafe { SetTimer(Some(self.hwnd), TIMER_LINK, 2000, None) };
+                    }
+                }
+            }
+            Event::App(app) => {
+                self.apps.insert(app.package.clone(), app);
+                self.show_waiting(false);
+            }
+            Event::Notice(n) => self.notice(n),
+            Event::Thumbnail(number, jpeg) => {
+                if self.files.as_mut().is_some_and(|p| p.thumbnail(number, &jpeg)) {
+                    self.refresh_files();
+                }
+            }
+            Event::Files { id, found } => {
+                if let Some(p) = self.files.as_mut().filter(|p| p.id == id) {
+                    p.items = Some(found);
+                    self.refresh_files();
+                }
+            }
+            Event::Saving(text) => {
+                let Some(s) = &mut self.saving else { return };
+                s.text = text.clone();
+                if self.files_shown() { self.paint_body() } else { self.show_toast(text) }
+            }
+            Event::Saved { files, of, problem } => {
+                if self.saving.take().is_none() {
+                    return;
+                }
+                let about = match (files.len(), problem) {
+                    (_, Some(e)) if of == 1 => format!("Couldn't save: {e}"),
+                    (n, Some(e)) => format!("Saved {n} of {of} files. {e}"),
+                    (1, None) => "Saved 1 file in Downloads".into(),
+                    (n, None) => format!("Saved {n} files in Downloads"),
+                };
+                if let Some(p) = &mut self.files {
+                    p.chosen.clear();
+                }
+                if !self.files_shown() {
+                    self.show_toast(about.clone());
+                }
+                self.saved = (files, about);
+                self.refresh_card();
+                self.paint_body();
+            }
             Event::GpuLost => {
                 // Never more than once in a while, in case it keeps happening.
                 if self.restart_as.is_none() && self.started.elapsed().as_secs() > 20 {
@@ -1165,6 +1310,353 @@ impl App {
                 }
             }
         }
+    }
+
+    // ---- Phone calls ----
+
+    fn start_link(&mut self) {
+        let Some(serial) = self.session.as_ref().filter(|_| self.video.is_some()).map(|s| s.device.serial.clone()) else { return };
+        if self.link.as_ref().is_none_or(|l| l.serial != serial) {
+            self.unlink();
+            self.link_id += 1;
+            self.link_since = Instant::now();
+            self.link = Some(Link::start(serial.clone(), self.link_id, self.mail));
+        }
+        if !self.cfg.notices {
+            self.watch = None;
+        } else if self.watch.as_ref().is_none_or(|w| w.serial != serial) {
+            self.watch = Some(Watch::start(serial, self.mail));
+        }
+    }
+
+    fn unlink(&mut self) {
+        self.link = None;
+        self.watch = None;
+        self.apps.clear();
+        self.waiting.clear();
+        self.call_changed(CallState::None, false);
+    }
+
+    fn strip(&self) -> Strip {
+        let c = &self.call;
+        let hang_up = c.state == CallState::On;
+        match c.state {
+            CallState::None => Strip::None,
+            CallState::Ringing => Strip::Ringing,
+            CallState::AppRinging => Strip::Call { talk: false, hang_up: false },
+            _ if c.talking && !c.joining => Strip::Talking { hang_up },
+            _ => Strip::Call { talk: c.can_talk && !c.joining, hang_up },
+        }
+    }
+
+    /// Who is on the phone, and how it goes.
+    fn call_words(&self) -> (String, String) {
+        let c = &self.call;
+        let who = match &self.caller {
+            Some((who, _)) if c.state != CallState::None => who.clone(),
+            _ => "Phone call".into(),
+        };
+        let time = c.since.map_or(0, |t| t.elapsed().as_secs());
+        let time = format!("{}:{:02}", time / 60, time % 60);
+        let how = match c.state {
+            CallState::None => String::new(),
+            CallState::Ringing => "Incoming call".into(),
+            CallState::AppRinging => "Answer it on the screen".into(),
+            _ if c.joining => "Joining…".into(),
+            _ if c.muted => format!("Muted · {time}"),
+            _ if c.talking => format!("Talking here · {time}"),
+            // There is no room for more next to "Talk here".
+            _ if matches!(self.strip(), Strip::Call { talk: true, .. }) => "On the phone".into(),
+            _ => format!("On the phone · {time}"),
+        };
+        (who, how)
+    }
+
+    fn refresh_call(&mut self) {
+        self.layout.strip = self.strip();
+        if self.call.since.is_some() {
+            unsafe { SetTimer(Some(self.hwnd), TIMER_CALL, 1000, None) };
+        }
+        self.refresh_hover();
+        self.paint_bar();
+        self.update_bar();
+    }
+
+    fn call_changed(&mut self, state: CallState, can_talk: bool) {
+        let before = std::mem::replace(&mut self.call.state, state);
+        self.call.can_talk = can_talk;
+        let rings = |s| matches!(s, CallState::Ringing | CallState::AppRinging);
+        if before == state {
+            return;
+        }
+        if rings(before) {
+            self.flash(false);
+        }
+        if state == CallState::None {
+            self.call = Call::default();
+            self.caller = None;
+        } else if rings(state) {
+            // The phone's notification names the caller. It may come before this or after it.
+            if before == CallState::None && self.caller.as_ref().is_some_and(|c| c.1.elapsed().as_secs() > 15) {
+                self.caller = None;
+            }
+            unsafe { SetTimer(Some(self.hwnd), TIMER_RING, 900, None) };
+        } else {
+            self.call.since.get_or_insert_with(Instant::now);
+            if self.call.joining {
+                if let (Some(l), true) = (&self.link, can_talk) {
+                    l.talk(true);
+                } else {
+                    self.call.joining = false;
+                    self.show_toast("Answered. Talk on the phone".into());
+                }
+            }
+        }
+        self.refresh_call();
+    }
+
+    /// Makes the taskbar button blink until the window is in front.
+    fn flash(&self, on: bool) {
+        unsafe {
+            let _ = FlashWindowEx(&FLASHWINFO {
+                cbSize: size_of::<FLASHWINFO>() as u32,
+                hwnd: self.hwnd,
+                dwFlags: if on { FLASHW_TRAY | FLASHW_TIMERNOFG } else { FLASHW_STOP },
+                ..Default::default()
+            });
+        }
+    }
+
+    fn talking_changed(&mut self, on: bool) {
+        let c = &mut self.call;
+        let refused = !on && std::mem::take(&mut c.joining);
+        c.joining = false;
+        c.talking = on;
+        c.muted = false;
+        if refused {
+            c.can_talk = false;
+            self.show_toast("This phone keeps calls to itself".into());
+        }
+        self.refresh_call();
+    }
+
+    fn call_button(&mut self, hit: Hit) {
+        let Some(link) = &self.link else { return };
+        match hit {
+            Hit::Answer => {
+                link.answer();
+                self.call.joining = true;
+            }
+            Hit::HangUp => link.hang_up(),
+            Hit::Talk => {
+                link.talk(true);
+                self.call.joining = true;
+            }
+            Hit::HandBack => link.talk(false),
+            Hit::Mute => {
+                self.call.muted = !self.call.muted;
+                link.mute(self.call.muted);
+            }
+            _ => {}
+        }
+        self.refresh_call();
+    }
+
+    // ---- Notifications ----
+
+    fn in_front(&self) -> bool {
+        unsafe { GetForegroundWindow() == self.hwnd && !IsIconic(self.hwnd).as_bool() }
+    }
+
+    fn notice(&mut self, n: Notice) {
+        if n.call && !n.title.is_empty() {
+            self.caller = Some((n.title.clone(), Instant::now()));
+            if self.call.state != CallState::None {
+                self.refresh_call();
+            }
+        }
+        // The link reports calls itself. What the window already shows needs no second message.
+        if n.call && self.link.is_some() || self.in_front() || !self.cfg.notices {
+            return;
+        }
+        if let (Some(l), false) = (&self.link, self.apps.contains_key(&n.package)) {
+            l.describe(&n.package);
+        }
+        self.waiting.push(n);
+        unsafe { SetTimer(Some(self.hwnd), TIMER_NOTICE, 1500, None) };
+        self.show_waiting(self.link.is_none());
+    }
+
+    /// Shows the notifications whose app is known by now, or all of them.
+    fn show_waiting(&mut self, all: bool) {
+        let (ready, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.waiting).into_iter().partition(|n| all || self.apps.contains_key(&n.package));
+        self.waiting = waiting;
+        for n in ready {
+            let known = self.apps.get(&n.package).filter(|a| !a.name.is_empty());
+            let last_part = n.package.rsplit('.').next().unwrap_or_default();
+            let app = known.map_or(last_part, |a| a.name.as_str());
+            // Windows has room for 63 characters.
+            let mut title: String = n.title.chars().take(42).collect();
+            if title.len() < n.title.len() {
+                title += "…";
+            }
+            let title = if title.is_empty() || title == app { app.to_string() } else { format!("{title} · {app}") };
+            let icon = known.map_or(&[][..], |a| &a.icon);
+            self.bell.show(app_icon(), &title, &n.text, icon);
+            self.noticed = Some(n.package);
+        }
+    }
+
+    fn announce_call(&mut self) {
+        if !matches!(self.call.state, CallState::Ringing | CallState::AppRinging) || self.in_front() || !self.cfg.notices {
+            return;
+        }
+        let who = self.call_words().0;
+        let text = if self.call.state == CallState::Ringing { "Incoming call. Click to answer on this PC." } else { "Incoming call" };
+        self.bell.show(app_icon(), &who, text, &[]);
+        self.noticed = None;
+        // Calls are worth noticing even while Windows keeps notifications to itself ("Do not disturb").
+        self.flash(true);
+    }
+
+    /// Someone clicked a notification.
+    fn open_noticed(&mut self) {
+        if let (Some(package), None) = (self.noticed.take(), &self.card) {
+            self.tell(Msg::StartApp(package));
+        }
+    }
+
+    // ---- Files on the phone ----
+
+    fn files_shown(&self) -> bool {
+        self.card.as_ref().is_some_and(|c| c.files)
+    }
+
+    fn about_files(&self) -> String {
+        match (&self.saving, &self.files) {
+            (Some(s), _) => s.text.clone(),
+            (None, Some(p)) if p.chosen.is_empty() && !self.saved.1.is_empty() => self.saved.1.clone(),
+            (None, Some(p)) => p.summary(),
+            _ => String::new(),
+        }
+    }
+
+    fn show_files(&mut self, on: bool) {
+        self.cancel_touch();
+        self.end_zoom();
+        self.saved = Default::default();
+        self.files = (on && self.video.is_some()).then(|| Panel::new(self.layout.card_area()));
+        if self.files.is_some() {
+            self.browse(View::Recent);
+        }
+        self.refresh_card();
+    }
+
+    fn browse(&mut self, view: View) {
+        let (Some(p), Some(s)) = (&mut self.files, &self.session) else { return };
+        p.go(view.clone());
+        files::load(s.device.serial.clone(), view, p.id, self.mail);
+        self.refresh_files();
+    }
+
+    /// After a change to the list: paints it, and asks for the pictures now in sight.
+    fn refresh_files(&mut self) {
+        if let (Some(p), Some(l)) = (&mut self.files, &self.link) {
+            for (number, path) in p.wanted() {
+                l.thumbnail(number, &path);
+            }
+        }
+        let old = self.card.clone();
+        self.refresh_card();
+        if old == self.card {
+            self.paint_body(); // otherwise that is done
+        }
+    }
+
+    fn leave_folder(&mut self) {
+        match self.files.as_ref().and_then(Panel::up) {
+            Some(up) => self.browse(up),
+            None => self.show_files(false),
+        }
+    }
+
+    fn click_file(&mut self, x: i32, y: i32) {
+        let at = self.layout.card_point(x, y);
+        let Some(p) = &mut self.files else { return };
+        match p.at(at.0, at.1) {
+            Some(Spot::Recent) => self.browse(View::Recent),
+            Some(Spot::Folders) => self.browse(View::Folder(files::STORAGE.into())),
+            Some(Spot::Up) => self.leave_folder(),
+            Some(Spot::Slider) => {
+                p.sliding = true;
+                p.slide(at.1);
+                self.refresh_files();
+            }
+            Some(Spot::Row(i)) if p.list()[i].kind == Kind::Folder => {
+                let path = p.list()[i].path.clone();
+                self.browse(View::Folder(path));
+            }
+            Some(Spot::Row(i)) => {
+                p.choose(i);
+                self.saved = Default::default();
+                self.refresh_files();
+            }
+            None => {}
+        }
+    }
+
+    fn hover_file(&mut self, x: i32, y: i32) {
+        let at = self.layout.card_point(x, y);
+        let over = self.hover == Hit::Screen;
+        let Some(p) = &mut self.files else { return };
+        if p.sliding {
+            p.slide(at.1);
+            return self.refresh_files();
+        }
+        let spot = if over { p.at(at.0, at.1) } else { None };
+        if std::mem::replace(&mut p.hover, spot) != spot {
+            self.paint_body();
+        }
+    }
+
+    fn save_files(&mut self) {
+        let (Some(p), Some(s), None) = (&self.files, &self.session, &self.saving) else { return };
+        let picked = p.picked();
+        if !picked.is_empty() {
+            self.saved = Default::default();
+            self.saving = Some(files::save(s.device.serial.clone(), picked, folder(&FOLDERID_Downloads, "Downloads"), self.mail));
+            self.refresh_card();
+            self.paint_body();
+        }
+    }
+
+    /// Keys while the list is shown. Returns true if the key was used.
+    fn files_key(&mut self, vk: u16, ctrl: bool) -> bool {
+        let Some(p) = &mut self.files else { return false };
+        match VIRTUAL_KEY(vk) {
+            VK_ESCAPE => self.show_files(false),
+            VK_BACK => self.leave_folder(),
+            VK_RETURN => self.save_files(),
+            VK_A if ctrl => {
+                p.choose_all();
+                self.saved = Default::default();
+                self.refresh_files();
+            }
+            VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END if !ctrl => {
+                match VIRTUAL_KEY(vk) {
+                    VK_UP => p.scroll_rows(-1.0),
+                    VK_DOWN => p.scroll_rows(1.0),
+                    VK_PRIOR => p.scroll_pages(-0.9),
+                    VK_NEXT => p.scroll_pages(0.9),
+                    VK_HOME => p.scroll_pages(-1e6),
+                    _ => p.scroll_pages(1e6),
+                };
+                self.refresh_files();
+            }
+            _ => return false,
+        }
+        true
     }
 
     // ---- Phone input ----
@@ -1322,6 +1814,9 @@ impl App {
             self.refresh_card();
             return true;
         }
+        if self.files_shown() && !alt && self.files_key(vk, ctrl) {
+            return true;
+        }
         if self.full && vk == VK_ESCAPE.0 || vk == VK_F11.0 || alt && vk == VK_RETURN.0 {
             if repeat == 0 {
                 self.set_full(!self.full);
@@ -1342,6 +1837,7 @@ impl App {
                 0xBD | 0x6D => self.resize_by(1.0 / 1.08),
                 0x53 if shift => self.command(M_SCREENSHOT),
                 0x4F if shift => self.command(M_SEND),
+                0x46 if shift => self.command(M_FILES),
                 _ if covered => return false,
                 0x31 => self.tap_key(keymap::HOME, 0),
                 0x32 => self.tap_key(keymap::APP_SWITCH, 0),
@@ -1440,9 +1936,10 @@ impl App {
                 entry(M_SEND, "\u{E724}", "Send files", "", live),
             ]),
             Row::Line,
+            Row::Entry(entry(M_FILES, "\u{E896}", "Get files from the phone", "", live)),
             Row::Entry(entry(M_NOTIFICATIONS, "\u{EA8F}", "Notifications", "Ctrl 3", live)),
             Row::Entry(entry(M_QUICK_SETTINGS, "\u{E713}", "Quick settings", "", live)),
-            Row::Entry(entry(M_DOWNLOADS, "\u{E896}", "Phone's Downloads", "", live)),
+            Row::Entry(entry(M_DOWNLOADS, "\u{F12B}", "Phone's Downloads", "", live)),
         ];
         if live && clipboard::get(self.hwnd).and_then(|t| web_link(&t)).is_some() {
             rows.push(Row::Entry(entry(M_LINK, "\u{E71B}", "Open copied link on phone", "", true)));
@@ -1456,6 +1953,7 @@ impl App {
             Row::Line,
             Row::Choice(entry(0, "\u{E7F4}", "Picture", "", true), qualities, M_QUALITY + quality),
             Row::Switch(entry(M_AUDIO, "\u{E767}", "Phone sound on this PC", "", true), self.cfg.audio),
+            Row::Switch(entry(M_NOTICES, "\u{E91C}", "Notifications on this PC", "", true), self.cfg.notices),
             Row::Switch(entry(M_SCREEN_OFF, "\u{E708}", "Keep phone's screen dark", "", true), self.cfg.screen_off),
             Row::Switch(entry(M_TOPMOST, "\u{E718}", "Keep window on top", "", true), self.cfg.topmost),
             Row::Line,
@@ -1633,7 +2131,7 @@ impl App {
             M_SCREENSHOT => {
                 if let (Some(s), Some(_)) = (&self.session, self.video) {
                     let name = format!("Phone {}.png", timestamp());
-                    screenshot(s.device.serial.clone(), pictures().join("Kagami"), name, self.mail);
+                    screenshot(s.device.serial.clone(), folder(&FOLDERID_Pictures, "Pictures").join("Kagami"), name, self.mail);
                 }
             }
             M_NOTIFICATIONS => self.tell(Msg::ExpandNotifications),
@@ -1644,6 +2142,16 @@ impl App {
                 if let (Some(s), true) = (&self.session, id == M_DOWNLOADS || link.is_some()) {
                     show_on_phone(s.device.serial.clone(), link, self.mail);
                 }
+            }
+            M_FILES => {
+                if self.video.is_none() {
+                    self.show_toast("Connect a phone first".into());
+                }
+                self.show_files(true);
+            }
+            M_NOTICES => {
+                self.cfg.notices = !self.cfg.notices;
+                self.start_link();
             }
             M_ROTATE => self.rotate(),
             M_FULL => self.set_full(!self.full),
@@ -1675,6 +2183,7 @@ impl App {
             M_DISCONNECT => {
                 self.paused_by_user = true;
                 self.turn = None;
+                self.unlink();
                 self.disconnect();
                 self.decide();
             }
@@ -1752,6 +2261,7 @@ impl App {
             Hit::Recents => self.tap_key(keymap::APP_SWITCH, 0),
             Hit::Menu => self.open_menu(None),
             Hit::Primary | Hit::Secondary => self.card_button(hit),
+            Hit::Answer | Hit::HangUp | Hit::Talk | Hit::Mute | Hit::HandBack => self.call_button(hit),
             _ => {}
         }
     }
@@ -1759,8 +2269,20 @@ impl App {
     fn card_button(&mut self, hit: Hit) {
         let Some(card) = &self.card else { return };
         let offered = if hit == Hit::Primary { &card.primary } else { &card.secondary };
-        if offered.is_none() {
+        if offered.is_none() || hit == Hit::Primary && card.off {
             return;
+        }
+        if card.files {
+            return match hit {
+                Hit::Primary if self.saved.0.is_empty() => self.save_files(),
+                Hit::Primary => notify::show_in_folder(&self.saved.0),
+                _ if self.saving.take().is_some() => {
+                    self.saved.1 = "Stopped".into();
+                    self.refresh_card();
+                    self.paint_body();
+                }
+                _ => self.show_files(false),
+            };
         }
         let setting_up = !card.steps.is_empty();
         if self.update_shown() {
@@ -1865,6 +2387,9 @@ impl App {
                     self.drag_corner(right, bottom);
                 } else {
                     self.set_hover(self.layout.hit(px, py));
+                    if self.files_shown() {
+                        self.hover_file(px, py);
+                    }
                 }
                 Reply::Done(0)
             }
@@ -1876,6 +2401,9 @@ impl App {
             }
             WM_MOUSELEAVE | WM_NCMOUSELEAVE => {
                 self.refresh_hover();
+                if self.files_shown() && self.hover != Hit::Screen {
+                    self.hover_file(-1, -1);
+                }
                 Reply::Done(0)
             }
             WM_LBUTTONDOWN => {
@@ -1887,6 +2415,8 @@ impl App {
                         self.touching = true;
                         self.last_touch = self.layout.to_video(px, py);
                         self.touch(ACTION_DOWN, POINTER_FINGER, self.last_touch);
+                    } else if self.files_shown() {
+                        self.click_file(px, py);
                     }
                 } else {
                     self.press(hit);
@@ -1897,6 +2427,8 @@ impl App {
                 if self.touching {
                     self.last_touch = self.layout.to_video(px, py);
                     self.cancel_touch();
+                } else if self.files.as_mut().is_some_and(|p| std::mem::take(&mut p.sliding)) {
+                    self.paint_body();
                 } else {
                     self.release(self.layout.hit(px, py));
                 }
@@ -1907,6 +2439,9 @@ impl App {
             }
             WM_CAPTURECHANGED => {
                 self.cancel_touch();
+                if let Some(p) = &mut self.files {
+                    p.sliding = false;
+                }
                 if self.pressed != Hit::Nothing {
                     self.release(Hit::Nothing);
                 }
@@ -1918,6 +2453,10 @@ impl App {
             }
             WM_NCLBUTTONDBLCLK => {
                 self.set_full(true);
+                Reply::Done(0)
+            }
+            WM_RBUTTONDOWN | WM_XBUTTONDOWN if self.files_shown() => {
+                self.leave_folder();
                 Reply::Done(0)
             }
             WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN if self.card.is_some() => Reply::Done(0),
@@ -1944,6 +2483,11 @@ impl App {
                     } else {
                         let (h, v) = if msg == WM_MOUSEHWHEEL { (notches, 0.0) } else { (0.0, notches) };
                         self.tell(Msg::Scroll { pos: self.position(at), h, v });
+                    }
+                } else if self.files_shown() && msg == WM_MOUSEWHEEL {
+                    let rows = (wp.0 >> 16) as i16 as f32 / -120.0 * 2.0;
+                    if self.files.as_mut().is_some_and(|p| p.scroll_rows(rows)) {
+                        self.refresh_files();
                     }
                 }
                 Reply::Done(0)
@@ -2002,6 +2546,13 @@ impl App {
                     TIMER_TURN => self.check_turn(),
                     TIMER_EVENTS => self.events(),
                     TIMER_TYPED => self.paste_typed(),
+                    TIMER_LINK => self.start_link(),
+                    TIMER_CALL if self.call.since.is_some() => {
+                        unsafe { SetTimer(Some(self.hwnd), TIMER_CALL, 1000, None) };
+                        self.paint_bar();
+                    }
+                    TIMER_RING => self.announce_call(),
+                    TIMER_NOTICE => self.show_waiting(true),
                     TIMER_CURSOR if self.full => {
                         if self.menu.is_none() && !self.touching && self.hover_on_bar().is_none() {
                             self.pointer_hidden = true;
@@ -2056,6 +2607,10 @@ impl App {
                 self.save_position();
                 self.pairing = None;
                 self.turn = None;
+                self.saving = None;
+                self.link = None;
+                self.watch = None;
+                self.bell = Bell::new(self.hwnd); // takes the icon beside the clock away
                 self.disconnect();
                 if self.started_adb.load(Ordering::Relaxed) {
                     adb::kill_server();
@@ -2068,7 +2623,7 @@ impl App {
 
     fn hover_has_button(&self) -> bool {
         self.card.as_ref().is_some_and(|c| match self.hover {
-            Hit::Primary => c.primary.is_some(),
+            Hit::Primary => c.primary.is_some() && !c.off,
             _ => c.secondary.is_some(),
         })
     }
@@ -2102,13 +2657,22 @@ fn timestamp() -> String {
     format!("{:04}-{:02}-{:02} {:02}{:02}{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
 }
 
-fn pictures() -> PathBuf {
+/// Kagami's own icon.
+fn app_icon() -> HICON {
+    unsafe {
+        let instance = HINSTANCE(GetModuleHandleW(None).unwrap_or_default().0);
+        LoadIconW(Some(instance), PCWSTR(1 as _)).unwrap_or_default()
+    }
+}
+
+/// One of the user's folders. `usual` is its name if Windows doesn't say where it is.
+fn folder(id: &windows::core::GUID, usual: &str) -> PathBuf {
     if std::env::var_os("KAGAMI_DATA").is_some() {
-        return crate::config::dir(); // keeps test runs out of the user's Pictures
+        return crate::config::dir(); // keeps test runs out of the user's folders
     }
     unsafe {
-        let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None) else {
-            return PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Pictures");
+        let Ok(p) = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) else {
+            return PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(usual);
         };
         let path = PathBuf::from(p.to_string().unwrap_or_default());
         CoTaskMemFree(Some(p.0 as _));

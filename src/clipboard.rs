@@ -166,6 +166,27 @@ unsafe fn png(bitmap: HBITMAP) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Decodes a small picture: its pixels as Direct2D wants them, width and height.
+pub fn pixels(file: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = wic.CreateStream()?;
+        stream.InitializeFromMemory(file)?;
+        let decoder = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        let to = wic.CreateFormatConverter()?;
+        let how = (&GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom);
+        to.Initialize(&decoder.GetFrame(0)?, how.0, how.1, None, 0.0, how.2)?;
+        let (mut w, mut h) = (0, 0);
+        to.GetSize(&mut w, &mut h)?;
+        if w == 0 || h == 0 || w > 1024 || h > 1024 {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        }
+        let mut pixels = vec![0; (w * h * 4) as usize];
+        to.CopyPixels(std::ptr::null(), w * 4, &mut pixels)?;
+        Ok((pixels, w, h))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +204,9 @@ mod tests {
             assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
             assert_eq!(png[16..24], [0, 0, 0, 6, 0, 0, 0, 4], "width and height");
             assert!(png.ends_with(b"IEND\xaeB`\x82"), "complete");
+            let (back, w, h) = super::pixels(&png).unwrap();
+            assert_eq!((w, h, back.len(), &back[..4]), (6, 4, 96, &[0, 0x80, 0xff, 0xff][..]));
+            assert!(super::pixels(b"not a picture").is_err());
         }
     }
 }

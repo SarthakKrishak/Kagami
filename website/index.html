@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kagami: your Android phone on your PC</title>
-<meta name="description" content="Kagami puts your Android phone in a window on your Windows PC, or full screen. Tap, type, hear the sound and drop files in. Free, one file, no account.">
+<meta name="description" content="Kagami puts your Android phone in a window on your Windows PC, or full screen. Tap, type, move files both ways, see notifications and answer calls. Free, one file, no account.">
 <meta name="theme-color" content="#d3f1e6">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Kagami: your Android phone on your PC">
-<meta property="og:description" content="Tap, type, hear the sound and drop files in. Free, one file, no account.">
+<meta property="og:description" content="Tap, type, move files both ways, see notifications and answer calls. Free, one file, no account.">
 <meta property="og:url" content="https://kagamiapp.vercel.app/">
 <meta property="og:image" content="https://kagamiapp.vercel.app/og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -51,22 +51,32 @@
   <div class="in lead">
     <div class="copy">
       <h1>Use your phone without picking it up</h1>
-      <p>Kagami puts your Android phone in a window on your PC. Tap with the mouse, type on your keyboard and drop files straight in. Go full screen, and only your phone's picture is left.</p>
+      <p>Kagami puts your Android phone in a window on your PC. Tap with the mouse, type on your keyboard and move files both ways. Its notifications show up on the PC, and you can answer its calls there too.</p>
       <a class="get" href="/Kagami.exe" download>
         <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.100 10.500 4v7.300H3zM11.700 3.850 21 2.500v8.800h-9.300zM3 12.600h7.500v7.300L3 18.850zM11.700 12.600H21v8.900l-9.300-1.350z"/></svg>
         Download for Windows</a>
-      <p class="fine">Version <span id="version">1.2.1</span>. Free, one file, <span id="size">10 MB</span>. For any brand of Android phone, on 64-bit Windows 10 or 11. <a href="#open">Windows will show a warning</a>.</p>
+      <p class="fine">Version <span id="version">1.3</span>. Free, one file, <span id="size">10 MB</span>. For any brand of Android phone, on 64-bit Windows 10 or 11. <a href="#open">Windows will show a warning</a>.</p>
     </div>
 
     <div class="demo" id="demo" role="group" aria-label="Interactive demo: a simulated phone and its window on the PC">
       <div class="desk">
         <button class="file" id="lake" type="button"><span class="thumb"></span>lake.jpg</button>
-        <button class="file" id="shot" type="button" hidden><span class="thumb"></span>Screenshot</button>
+        <button class="file" id="shot" type="button" hidden><span class="thumb"></span><span class="name">Screenshot</span></button>
       </div>
+      <button class="toast" id="toast" type="button" hidden><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 4h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-5 4v-4H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z"/></svg></span><b>Maya</b><span>Can you bring the lake photo?</span><small>From your phone, by Kagami</small></button>
       <figure class="win-fig">
         <div class="win" id="win" tabindex="-1">
           <div class="bar">
-            <span class="bar-row">
+            <span class="bar-row bar-call" hidden>
+              <button type="button" data-win="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+              <span class="who"><b>Maya</b><small></small></span>
+              <button type="button" class="green" data-do="answer" aria-label="Answer on this PC"><svg viewBox="0 0 24 24" class="solid"><path d="M6.600 10.800a15 15 0 0 0 6.600 6.600l2.200-2.200a1 1 0 0 1 1-.25 11.400 11.400 0 0 0 3.600.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.500a1 1 0 0 1 1 1 11.400 11.400 0 0 0 .6 3.600 1 1 0 0 1-.25 1z"/></svg></button>
+              <button type="button" class="green talk" data-win="talk">Talk here</button>
+              <button type="button" data-win="mute" aria-label="Mute the microphone" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/></svg></button>
+              <button type="button" data-win="hand" aria-label="Talk on the phone instead"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.500"/><path d="M11 18h2"/></svg></button>
+              <button type="button" class="red" data-do="hangup" aria-label="Hang up"><svg viewBox="0 0 24 24" class="solid"><path d="M6.600 10.800a15 15 0 0 0 6.600 6.600l2.200-2.200a1 1 0 0 1 1-.25 11.400 11.400 0 0 0 3.600.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.500a1 1 0 0 1 1 1 11.400 11.400 0 0 0 .6 3.600 1 1 0 0 1-.25 1z"/></svg></button>
+            </span>
+            <span class="bar-row bar-main">
               <button type="button" data-win="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
               <button type="button" data-win="min" aria-label="Minimise"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
               <button type="button" data-win="full" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg></button>
@@ -85,7 +95,9 @@
               <button type="button" data-win="shot"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.700"/></svg>Screenshot</button>
               <button type="button" data-win="send"><svg viewBox="0 0 24 24"><path d="M4 20 21 12 4 4l3 8zM7 12h14"/></svg>Send files</button>
             </div>
+            <button type="button" class="line" data-win="get">Get files from the phone</button>
             <button type="button" class="switch" data-win="audio" aria-pressed="true">Phone sound on this PC</button>
+            <button type="button" class="switch" data-win="notices" aria-pressed="true">Notifications on this PC</button>
             <button type="button" class="switch" data-win="dark" aria-pressed="false">Keep phone's screen dark</button>
           </div>
           <div class="frame">
@@ -109,7 +121,10 @@
     <p><b id="trytitle">Try it here.</b> Click either phone and both change. It's a demo in your browser, not a real phone.</p>
     <div class="chips">
       <button type="button" data-try="reply">Reply to Maya</button>
+      <button type="button" data-try="call">Take a call</button>
       <button type="button" data-try="drop">Drop in a photo</button>
+      <button type="button" data-try="get">Get a photo from it</button>
+      <button type="button" data-try="notice">Get a notification</button>
       <button type="button" data-try="play">Play a song</button>
       <button type="button" data-try="sketch">Draw with the mouse</button>
       <button type="button" data-try="turn">Turn it sideways</button>
@@ -153,12 +168,12 @@
   <h2>Safe to use, and easy to check</h2>
   <p>Kagami can only do what you allow, and you can take that back at any time.</p>
   <ul>
-    <li><h3>It stays between your devices</h3><p>The picture, sound and files go straight from your phone to your PC. There's no account and no server in between.</p></li>
+    <li><h3>It stays between your devices</h3><p>The picture, sound, files, notifications and calls go straight between your phone and your PC. There's no account and no server in between.</p></li>
     <li><h3>Your phone asks first</h3><p>A PC can connect only after you tap Allow on the phone. To undo it, tap “Revoke USB debugging authorizations” in Developer options.</p></li>
     <li><h3>Nothing to install on the phone</h3><p>Kagami adds no app to your phone and doesn't need root.</p></li>
     <li><h3>No ads, no tracking</h3><p>The app goes online only to look for a newer version on this website. You can turn that off in its menu.</p></li>
-    <li><h3>The code is public</h3><p>Anyone can <a href="https://github.com/SarthakKrishak/Kagami">read how it works</a>. It's built on adb, Google's own tool, and scrcpy, a well-known open-source project.</p></li>
-    <li><h3>You can check the file</h3><p>Compare your download with the <a href="#sha">checksum below</a> and scan it with your antivirus. Kagami checks its own updates the same way before using them.</p></li>
+    <li><h3>The microphone waits for you</h3><p>Kagami turns on the PC's microphone only after you click Answer or Talk here in a call, and turns it off when the call ends.</p></li>
+    <li><h3>You can check it yourself</h3><p>Anyone can <a href="https://github.com/SarthakKrishak/Kagami">read how it works</a>. It's built on Google's adb and the open-source scrcpy. Compare your download with the <a href="#sha">checksum below</a>. Kagami checks its own updates the same way.</p></li>
   </ul>
   <p class="habits"><b>Keep it that way:</b> tap Allow only for PCs you trust, use Wi-Fi only on a network you trust, like the one at home, and turn USB debugging off when you're done.</p>
 </div></section>
@@ -202,6 +217,8 @@
     <li><span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>O</kbd></span>Choose files to send</li>
     <li><span>Copy a picture, then <kbd>Ctrl</kbd><kbd>V</kbd></span>Send it, such as a screenshot</li>
     <li><span><kbd>Drop</kbd> an .apk</span>Install the app</li>
+    <li><span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F</kbd></span>Get files from the phone</li>
+    <li><span><kbd>Green button</kbd> in the toolbar</span>Answer a call</li>
   </ul>
 </div></section>
 
@@ -209,6 +226,9 @@
   <h2>Questions</h2>
   <div>
     <details open><summary>Which phones work?</summary><p>Kagami is made for Android phones of any brand, from Android 5 up. Sound needs Android 11 or later. So far it has been tested with one real phone and a simulated one on Windows 11, so expect some rough edges on others. If a phone can't send the full picture, Kagami asks it for a lighter one by itself.</p></details>
+    <details><summary>Can I talk on phone calls from my PC?</summary><p>If your phone allows it. When it rings, the toolbar shows a green button. Click it and talk with the PC's microphone and speakers. This needs Android 13 or later, and some phones keep call sound to themselves. Kagami then says so, and you talk on the phone as usual. Calls in other apps, such as WhatsApp, are answered on the phone's picture, and their sound may stay on the phone. Calling is new: so far a normal call has worked on the one real phone tested, with Android 17.</p></details>
+    <details><summary>How do I get photos and files from the phone?</summary><p>Choose “Get files from the phone” in the menu or press Ctrl + Shift + F. The newest photos and files come first, and you can also browse folders. Click the ones you want, then “Save to this PC”. They land in your PC's Downloads.</p></details>
+    <details><summary>Can the PC show my phone's notifications?</summary><p>Yes. While Kagami is connected but not in front, new notifications appear in the corner of the PC's screen. Click one to open its app in Kagami. “Notifications on this PC” in the menu turns them off.</p></details>
     <details><summary>Can I show only the phone's screen?</summary><p>Yes. Press F11 or click the arrows in the toolbar. The phone's picture then fills your monitor with nothing around it, which suits videos, games and presenting. Move the mouse to the top edge for the toolbar, and press Esc to leave.</p></details>
     <details><summary>How do I turn the phone sideways?</summary><p>Choose Rotate in the menu or press Ctrl + Shift + R. It works even if auto-rotate is off, and your phone's own setting comes back when you turn it upright again or close Kagami. Some screens, such as many home screens, always stay upright.</p></details>
     <details><summary>I can see the screen but can't tap anything. Why?</summary><p>Some phones have a second switch in Developer options called “USB debugging (Security settings)”. Turn it on and restart the phone.</p></details>
@@ -217,7 +237,7 @@
     <details><summary>How do I send something to the phone?</summary><p>Drop files on the window, click the paper plane in the toolbar, or copy files or a picture and press Ctrl + V. They land in the phone's Downloads, and nothing already there is overwritten. The menu can also open a copied web link on the phone.</p></details>
     <details><summary>It feels slow over Wi-Fi. What helps?</summary><p>A cable is fastest. On Wi-Fi, use the 5 GHz band and stay near the router. You can also set Picture to “Light” in the menu.</p></details>
     <details><summary>Can it control an iPhone?</summary><p>No. Apple doesn't let other computers control an iPhone.</p></details>
-    <details><summary>Does anything leave my PC?</summary><p>Nothing about you or your phone. The picture, sound and files go directly between your phone and your PC. Kagami only asks this website for the newest version number, and you can turn that off in its menu.</p></details>
+    <details><summary>Does anything leave my PC?</summary><p>Nothing about you or your phone. The picture, sound, files, notifications and calls go directly between your phone and your PC. Kagami only asks this website for the newest version number, and you can turn that off in its menu.</p></details>
     <details><summary>Why is one app just black?</summary><p>Banking and video apps can block screen sharing. Android enforces that, not Kagami.</p></details>
     <details><summary>Should I leave USB debugging on?</summary><p>Turn it off when you're done. It lets any computer you approve control the phone, so never tap Allow for one you don't trust.</p></details>
     <details><summary>How do I get updates?</summary><p>When a new version is out, Kagami shows a message. Click “Update now” and it downloads, checks and restarts itself. Your settings stay as they are.</p></details>
@@ -233,7 +253,7 @@
     <a class="get" href="/Kagami.exe" download>Download for Windows</a>
   </div>
   <div class="in legal">
-    <p>To check your download, run <code>Get-FileHash Kagami.exe</code> in PowerShell and compare the SHA-256:<br><code id="sha">0fe6b0598862d81511b21a3ff4f5f55d17d0cc09643c2a348647d924e0757834</code></p>
+    <p>To check your download, run <code>Get-FileHash Kagami.exe</code> in PowerShell and compare the SHA-256:<br><code id="sha">1a8c9470b4773c3150a81d6de3297f19ae34bec3941e7f23b6af6e979c604c75</code></p>
     <p><a href="https://github.com/SarthakKrishak/Kagami">Source code</a> · Includes scrcpy-server by Genymobile and Android Debug Bridge by Google, both under the <a href="/licenses.txt">Apache License 2.0</a>. Kagami is not affiliated with either. Android is a trademark of Google LLC. Other names belong to their owners.</p>
   </div>
 </footer>

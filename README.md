@@ -1,10 +1,13 @@
 # Kagami
 
 Use your Android phone from a phone-shaped window on Windows: see the screen, tap, type, hear
-audio, copy and paste, and drop files onto it. Full screen shows nothing but the phone's picture. Works over USB or Wi-Fi. Free, with no account,
-no ads and no cloud: the picture, sound and files stay between the PC and the phone. *Kagami* is Japanese for "mirror".
+audio, copy and paste, and move files both ways. Its notifications appear on the PC, and you can answer its calls there.
+Full screen shows nothing but the phone's picture. Works over USB or Wi-Fi. Free, with no account,
+no ads and no cloud: everything stays between the PC and the phone. *Kagami* is Japanese for "mirror".
 
-**Version 1.2.1.** So far it has been tested with one real phone (Android 17, over Wi-Fi) and a simulated one, on Windows 11.
+**Version 1.3.0.** So far it has been tested with one real phone (Android 17, over Wi-Fi) and a simulated one, on Windows 11.
+New in this version: calls, getting files, and notifications. A normal phone call and copying a file have worked on the real
+phone. Notifications have only been tested with the simulated one.
 
 ## First-time setup on the phone
 
@@ -40,6 +43,8 @@ Windows Firewall asks about `adb.exe` the first time: allow it.
 | Ctrl+Shift+S | Screenshot, saved in Pictures\Kagami |
 | Drop files or folders, the toolbar's send button, or Ctrl+Shift+O | Copied to Downloads; an .apk is installed |
 | Ctrl+V after copying files or a picture | Copied to Downloads |
+| Ctrl+Shift+F | Get files from the phone |
+| Green button in the toolbar | Answer a call |
 
 Move the window by the phone's frame, and resize it from the frame's corners. The toolbar appears
 when the mouse is above the phone. The keys on the right edge are power and volume.
@@ -54,14 +59,35 @@ again or close Kagami. Some screens, such as many home screens, always stay upri
 Nothing on the phone is overwritten: a second `photo.jpg` becomes `photo (1).jpg`. The menu can also show the phone's
 Downloads, or open a web link you copied on the PC.
 
+**Files from the phone:** choose *Get files from the phone* in the menu. It lists the newest photos and files, or all folders.
+Click the ones you want, then **Save to this PC**: they go to the PC's Downloads. An unfinished copy is never left behind.
+
+**Notifications:** while Kagami is connected but not in front, the phone's new notifications appear on the PC. Click one to
+open its app. Turn them off with *Notifications on this PC* in the menu. If Windows is set to "Do not disturb", it keeps them
+to itself.
+
 Text copied on the PC is offered to the phone when you switch to the window, and text copied on the
 phone goes to the PC. Text that a password manager marks as private is only sent if you press Ctrl+V.
+
+## Phone calls
+
+When the phone rings, the toolbar shows a green button. Click it and talk with the PC's microphone and speakers. During the
+call you can mute the microphone, hand the call back to the phone, or hang up. If you answered on the phone, **Talk here**
+moves the call to the PC.
+
+- Talking on the PC needs Android 13 or later, and the phone has to let go of the call's sound. Some don't. Kagami then says
+  so, and you talk on the phone as usual.
+- Calls in other apps, such as WhatsApp, are answered on the phone's picture. Their sound may stay on the phone.
+- The microphone turns on only after you click **Answer** or **Talk here**, and off when the call ends or the connection
+  drops. Meanwhile the phone's own microphone is muted.
+- Don't rely on Kagami for emergency calls: use the phone itself.
 
 ## Safety
 
 - A PC can connect only after you tap **Allow** on the phone. Undo it with **Revoke USB debugging authorizations** in
   Developer options, and turn USB debugging off when you're done.
-- Kagami adds no app to the phone and doesn't need root.
+- Kagami adds no app to the phone and doesn't need root. While connected, it runs two small programs there, which delete
+  their own files as they start.
 - Kagami takes the libraries it needs only from Windows' own folder, so another file in your Downloads folder can't slip
   into it.
 - The app goes online only to read [latest.txt](website/latest.txt) from its website and, if you click **Update now**, to
@@ -92,6 +118,7 @@ If a phone still doesn't work, `%APPDATA%\Kagami\log.txt` shows why.
 
 ## Limits
 
+- Phone calls depend on the phone (see above).
 - Android only. Apple does not allow other computers to control an iPhone.
 - Apps that block screenshots (banking, streaming video) show a black picture. Android enforces this.
 - "Switch to Wi-Fi" lasts until the phone restarts. Pairing with the QR code is permanent.
@@ -107,7 +134,11 @@ Needs Rust and the Visual Studio C++ tools (both free):
 | Window, input, sound | Rust, calling Windows directly |
 | Picture | Hardware H.264 decoding (Media Foundation) and Direct3D 11, straight to the compositor |
 | Phone side | `scrcpy-server` 5.2 (Apache 2.0), copied over at connect time; nothing is installed |
+| Calls, app names, thumbnails | `phone\helper.jar`, a small helper on the phone, made from `phone\src` |
 | Transport | `adb` |
+
+`phone\helper.jar` is part of the repository, so building Kagami doesn't need Java. To make it again after a change, use a
+JDK and Google's R8: `.\phone\build.ps1 -D8 <path to r8.jar>`.
 
 This makes `dist\Kagami.exe`, one file with everything inside, and updates the copy on the
 website in `website\`. Commit and push that folder to
@@ -115,7 +146,7 @@ update the site: on Vercel, the project uses this repository with `website` as i
 
 ### Releasing a new version
 
-1. Raise `version` in `Cargo.toml`, for example to `1.3.0`.
+1. Raise `version` in `Cargo.toml`, for example to `1.4.0`.
 2. Run `.\build.ps1`. It also updates the version, size and checksum on the website.
 3. Commit and push. Once the website is updated, running copies of Kagami offer the new version within 12 hours, or the
    next time they start.

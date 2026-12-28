@@ -28,6 +28,7 @@
     music: '<svg viewBox="0 0 24 24"><path d="M8 5.500 20 3v13.500a3.300 3.300 0 1 1-2.500-3.200V8.200l-7 1.500v8.800A3.300 3.300 0 1 1 8 15.300z"/></svg>',
     sketch: '<svg viewBox="0 0 24 24"><path d="m15.500 3.500 5 5L8.500 20.500 2.500 21.500l1-6zM14 7.500 6 15.500l2.500 2.500 8-8z" fill-rule="evenodd"/></svg>',
   };
+  const receiver = '<svg viewBox="0 0 24 24" class="solid"><path d="M6.600 10.800a15 15 0 0 0 6.600 6.600l2.200-2.200a1 1 0 0 1 1-.25 11.400 11.400 0 0 0 3.600.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.500a1 1 0 0 1 1 1 11.400 11.400 0 0 0 .6 3.600 1 1 0 0 1-.25 1z"/></svg>';
   const names = { messages: 'Messages', photos: 'Photos', music: 'Music', sketch: 'Sketch' };
   const pens = ['#ff4b2b', '#12666a', '#ffb347', '#06282b'];
 
@@ -56,6 +57,9 @@
       <div class="pens">${pens.map((c, i) => `<button type="button" data-do="pen" data-arg="${i}" style="--c:${c}" class="${i ? '' : 'on'}" aria-label="Pen colour ${i + 1}"></button>`).join('')}</div>
     </div>
     <div class="view v-recents" data-name="recents"></div>
+    <div class="view v-call" data-name="call"><div class="face">M</div><h4>Maya</h4><span class="how"></span>
+      <div class="calls"><button type="button" class="red" data-do="hangup" aria-label="Hang up">${receiver}</button><button type="button" class="green" data-do="pickup" aria-label="Answer on the phone">${receiver}</button></div>
+    </div>
     <div class="status"><span class="t"></span><i></i><svg viewBox="0 0 19 11" aria-hidden="true"><rect x=".7" y=".7" width="15" height="9.600" rx="2.500" fill="none" stroke="currentColor" stroke-width="1.400"/><rect x="2.500" y="2.500" width="9.500" height="6" rx="1" fill="currentColor"/><rect x="17" y="3.500" width="2" height="4" rx="1" fill="currentColor"/></svg></div>
     <button type="button" class="pill" data-do="home" aria-label="Go to the home screen"></button>
     <div class="volume"><i></i></div><div class="dot"></div>
@@ -66,11 +70,15 @@
   const each = (fn) => screens.forEach(fn);
   each((s) => { s.innerHTML = html; });
   $$('button,input', desk).forEach((b) => { b.tabIndex = -1; }); // the window has the same controls for keyboard users
+  // The list of files is Kagami's own: it covers the picture in the window, and the real phone doesn't change.
+  live.insertAdjacentHTML('beforeend', '<div class="files" hidden><h4>Files on your phone</h4><div class="rows"></div><button type="button" class="save" data-do="save">Save to this PC</button><button type="button" data-do="nofiles">Close</button></div>');
+  const files = $('.files', live), toast = $('#toast');
   $('.sleep', live).textContent = 'Screen off. Click to wake it';
   $('.sleep', desk).textContent = '';
 
-  const state = { view: 'home', opened: [], playing: false, audio: true, vol: 6, at: 0, pen: 0, dark: false, replies: 0, turned: false, full: false };
-  const wide = () => state.turned && state.view !== 'sketch'; // that one stays upright, as some real apps do
+  const state = { view: 'home', opened: [], playing: false, audio: true, vol: 6, at: 0, pen: 0, dark: false, replies: 0, turned: false, full: false, notices: true, call: '', since: 0, muted: false };
+  const upright = () => ['sketch', 'call'].includes(state.view); // these stay upright, as some real apps do
+  const wide = () => state.turned && !upright();
   const size = () => (wide() ? [580, 270] : [270, 580]);
   const lightViews = ['messages', 'photos', 'sketch'];
 
@@ -171,6 +179,75 @@
     volTimer = setTimeout(() => each((s) => $('.volume', s).classList.remove('on')), 1200);
   }
 
+  // ---- Calls: '' none, 'ring', 'here' with the PC's microphone, or 'phone'. The demo itself never listens. ----
+
+  let ringing, before = 'home';
+  function call(now) {
+    if (now === state.call) return;
+    if (!state.call) { before = state.view; play(false); go('call'); }
+    if (now === 'ring') ringing = setTimeout(() => call(''), 30000);
+    else clearTimeout(ringing);
+    if (now === 'here' || now === 'phone') { if (state.call === 'ring') state.since = Date.now(); done('call'); }
+    state.call = now;
+    state.muted = false;
+    if (!now && state.view === 'call') go(before);
+    callWords();
+  }
+  function callWords() {
+    const { call: now, muted } = state, s = Math.floor((Date.now() - state.since) / 1000), time = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+    bar.dataset.call = now;
+    $('.bar-main').hidden = !!now;
+    $('.bar-call').hidden = !now;
+    real.classList.toggle('ringing', now === 'ring');
+    $('.who small').innerHTML = { ring: 'Incoming call', phone: 'On the phone', here: `${muted ? 'Muted' : 'Talking here'}<span> · ${time}</span>` }[now] || '';
+    $('[data-win=mute]').setAttribute('aria-pressed', muted);
+    each((p) => { $('.how', p).textContent = now === 'ring' ? 'Incoming call' : time; $('.calls', p).classList.toggle('answered', now !== 'ring'); });
+  }
+  setInterval(() => { if (state.call && state.call !== 'ring') callWords(); }, 500);
+
+  // ---- Notifications on the PC ----
+
+  let toastTimer;
+  function notice() {
+    if (!state.notices) return say('Notifications are switched off');
+    bubble('Can you bring the lake photo?', false);
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.hidden = true; }, 7000);
+    done('notice');
+  }
+  toast.addEventListener('click', () => {
+    toast.hidden = true;
+    if (win.classList.contains('closed')) show(true);
+    go('messages');
+  });
+
+  // ---- Getting files from the phone ----
+
+  const chosen = new Set();
+  const fileName = (i) => photos[i][0].toLowerCase().replace(/ /g, '-').replace(/(\.jpg)?$/, '.jpg');
+  function listFiles() {
+    $('.rows', files).innerHTML = photos.map(([, art], i) => `<button type="button" data-do="pick" data-arg="${i}" aria-pressed="${chosen.has(i)}"><span>${art}</span><b>${fileName(i)}</b><small>${(2.1 + i * 0.3).toFixed(1)} MB</small><i></i></button>`).join('');
+    $('.save', files).disabled = !chosen.size;
+  }
+  function showFiles(on) {
+    chosen.clear();
+    files.hidden = !on;
+    if (!on) return;
+    listFiles();
+    win.focus({ preventScroll: true }); // so that Esc closes it
+  }
+  function saveFiles() {
+    const first = Math.min(...chosen);
+    $('.thumb', shotFile).innerHTML = photos[first][1];
+    $('.name', shotFile).textContent = chosen.size > 1 ? `${chosen.size} files` : fileName(first);
+    shotFile.className = 'file new';
+    shotFile.hidden = false;
+    say(`Saved ${chosen.size > 1 ? `${chosen.size} files` : fileName(first)} in Downloads`);
+    showFiles(false);
+    done('get');
+  }
+
   // ---- Sketch ----
 
   const inks = screens.map((s) => $('canvas', s).getContext('2d'));
@@ -203,7 +280,7 @@
     $('[data-win=menu]').setAttribute('aria-expanded', on);
   }
   function rotate() {
-    if (state.view === 'sketch') return say('This app stays upright');
+    if (upright()) return say('This app stays upright');
     state.turned = !state.turned;
     fit();
     done('turn');
@@ -251,6 +328,14 @@
   const windowActions = {
     full: () => { openMenu(false); full(!state.full); },
     rotate: () => { openMenu(false); rotate(); },
+    get: () => { openMenu(false); showFiles(true); },
+    talk: () => call('here'),
+    hand: () => call('phone'),
+    mute: () => { state.muted = !state.muted; callWords(); },
+    notices() {
+      state.notices = !state.notices;
+      $('[data-win=notices]').setAttribute('aria-pressed', state.notices);
+    },
     send: () => { openMenu(false); if (state.full) receive(); else fly(); },
     close: () => show(false),
     min: () => show(false),
@@ -267,6 +352,8 @@
       void win.offsetWidth;
       win.classList.add('flash');
       $('.thumb', shotFile).innerHTML = wall;
+      $('.name', shotFile).textContent = 'Screenshot';
+      shotFile.className = 'file tall';
       shotFile.hidden = false;
       say('Screenshot saved to Pictures');
     },
@@ -288,6 +375,16 @@
       state.pen = +i;
       each((s) => $$('.pens button', s).forEach((b, n) => b.classList.toggle('on', n === state.pen)));
     },
+    pickup: () => call('phone'),
+    answer: () => call('here'),
+    hangup: () => call(''),
+    pick(i) {
+      if (!chosen.delete(+i)) chosen.add(+i);
+      $$('.rows button', files)[i].setAttribute('aria-pressed', chosen.has(+i));
+      $('.save', files).disabled = !chosen.size;
+    },
+    save: saveFiles,
+    nofiles: () => showFiles(false),
     clear: () => inks.forEach((g) => g.clearRect(0, 0, g.canvas.width, g.canvas.height)),
     'vol+': () => volume(1),
     'vol-': () => volume(-1),
@@ -304,6 +401,7 @@
     if (!b) return;
     if (b.dataset.win) return windowActions[b.dataset.win]();
     openMenu(false);
+    if (!files.contains(b)) showFiles(false);
     actions[b.dataset.do](b.dataset.arg);
     if (b.dataset.do === 'messages') focusReply(b);
   });
@@ -331,7 +429,7 @@
     const onCanvas = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height]; };
     let down = false, drawing = false;
     s.addEventListener('pointerdown', (e) => {
-      if (e.button) return;
+      if (e.button || files.contains(e.target)) return;
       down = true;
       dot(e);
       if (e.target === canvas) {
@@ -358,6 +456,7 @@
     if (e.key === 'F10') { e.preventDefault(); openMenu(menu.hidden); }
     if (e.key !== 'Escape') return;
     if (!menu.hidden) openMenu(false);
+    else if (!files.hidden) showFiles(false);
     else if (state.full) full(false);
     else actions.back();
   });
@@ -409,7 +508,7 @@
   });
   lakeFile.addEventListener('pointercancel', () => { grab = null; settle(); });
   lakeFile.addEventListener('click', () => { if (!lakeFile.dataset.moved) fly(); });
-  shotFile.addEventListener('click', () => say('In Pictures › Kagami'));
+  shotFile.addEventListener('click', () => say(shotFile.classList.contains('tall') ? 'In Pictures › Kagami' : 'In Downloads'));
 
   // ---- Things to try ----
 
@@ -420,6 +519,9 @@
     if (!left.size) $('#trytitle').textContent = "That's all of it.";
   }
   const tries = {
+    call: () => state.call || call('ring'),
+    notice,
+    get: () => showFiles(true),
     reply(b) { go('messages'); focusReply(b); },
     drop: fly,
     play() { go('music'); play(true); },
@@ -431,6 +533,7 @@
   $$('[data-try]').forEach((b) => b.addEventListener('click', () => {
     if (win.classList.contains('closed')) show(true);
     each((s) => s.classList.remove('asleep'));
+    showFiles(false);
     const r = win.getBoundingClientRect();
     if (r.top < 0 || r.bottom > innerHeight + 120) win.scrollIntoView({ block: 'center' });
     tries[b.dataset.try](b);

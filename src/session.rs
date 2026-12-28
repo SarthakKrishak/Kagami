@@ -6,7 +6,10 @@ use crate::audio::Player;
 use crate::config::Quality;
 use crate::control::{read_device_msg, truncate, DeviceMsg, Msg};
 use crate::decoder::{self, Decoder, Frame};
+use crate::files::Item;
 use crate::gfx::{self, Gfx};
+use crate::link::{AppInfo, CallState, BASE};
+use crate::notify::Notice;
 use crate::sps::{color_info, ColorInfo};
 use std::collections::VecDeque;
 use std::fs::File;
@@ -58,6 +61,18 @@ pub enum Event {
     /// Path of the program that now is the new version.
     Updated(Result<PathBuf, String>),
     Wireless(String),
+    /// From Kagami's program on the phone; see link.rs.
+    Call { state: CallState, can_talk: bool },
+    /// The PC now takes part in the call, or no longer.
+    Talking(bool),
+    App(AppInfo),
+    Thumbnail(u32, Vec<u8>),
+    LinkLost(u32),
+    Notice(Notice),
+    /// The answer to files::load, and how copying to the PC goes.
+    Files { id: u32, found: Result<Vec<Item>, String> },
+    Saving(String),
+    Saved { files: Vec<PathBuf>, of: usize, problem: Option<String> },
     /// The graphics card was reset, for example because Windows updated its driver.
     GpuLost,
 }
@@ -188,7 +203,7 @@ struct Run {
     shared: Arc<Shared>,
 }
 
-fn invalid(m: impl Into<String>) -> io::Error {
+pub fn invalid(m: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, m.into())
 }
 
@@ -223,7 +238,7 @@ impl Run {
             }
         };
         let cmd = format!(
-            "shell:{recover}CLASSPATH={SERVER_PATH} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} \
+            "shell:{recover}cp {SERVER_PATH} {BASE}; CLASSPATH={SERVER_PATH} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} \
              scid={scid:08x} log_level=info tunnel_forward=true send_dummy_byte=false \
              max_size={max_size} video_bit_rate={bit_rate} max_fps={} audio={} audio_codec=raw {extra}",
             if careful > 0 { 30 } else { self.opts.fps },
@@ -521,7 +536,7 @@ impl Stats {
     }
 }
 
-fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+pub fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     let _ = thread::Builder::new().name(name.into()).stack_size(256 << 10).spawn(f);
 }
 
@@ -538,7 +553,7 @@ fn receive_audio(mut s: TcpStream, shared: &Shared) -> io::Result<()> {
         crate::log!("the phone cannot share its audio (code {})", be32(&id));
         return Ok(());
     }
-    let player = Player::start();
+    let player = Player::start(false);
     *shared.player.lock().unwrap() = Some(player.clone());
     if shared.stop.load(Ordering::Relaxed) {
         player.stop();
@@ -721,7 +736,7 @@ fn numbered(name: &str, n: u32) -> String {
 }
 
 /// Picks a name that is still free, so nothing is ever overwritten.
-fn free_name(name: &str, mut taken: impl FnMut(&str) -> io::Result<bool>) -> io::Result<String> {
+pub fn free_name(name: &str, mut taken: impl FnMut(&str) -> io::Result<bool>) -> io::Result<String> {
     let mut free = name.to_string();
     let mut n = 0;
     while taken(&free)? {

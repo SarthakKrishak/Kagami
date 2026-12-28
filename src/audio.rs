@@ -1,4 +1,4 @@
-//! Plays the phone's sound. The phone sends plain 48 kHz stereo PCM, so nothing needs decoding.
+//! Plays the phone's sound, and the voices on its calls. The phone sends plain 48 kHz PCM, so nothing needs decoding.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -27,14 +27,16 @@ struct Queue {
 
 #[derive(Default)]
 pub struct Player {
+    /// Keeps the PC's audio device open through silence, for a call: removing echo from the microphone needs it.
+    steady: bool,
     queue: Mutex<Queue>,
     wake: Condvar,
     stop: AtomicBool,
 }
 
 impl Player {
-    pub fn start() -> Arc<Player> {
-        let p = Arc::new(Player::default());
+    pub fn start(steady: bool) -> Arc<Player> {
+        let p = Arc::new(Player { steady, ..Default::default() });
         let q = p.clone();
         let _ = std::thread::Builder::new().name("audio-out".into()).stack_size(256 << 10).spawn(move || q.run());
         p
@@ -46,9 +48,17 @@ impl Player {
     }
 
     pub fn push(&self, pcm: &[u8]) {
+        self.add(pcm.chunks_exact(4).map(|f| [i16::from_le_bytes([f[0], f[1]]), i16::from_le_bytes([f[2], f[3]])]));
+    }
+
+    /// One voice, for both sides.
+    pub fn push_mono(&self, pcm: &[u8]) {
+        self.add(pcm.chunks_exact(2).map(|f| [i16::from_le_bytes([f[0], f[1]]); 2]));
+    }
+
+    fn add(&self, frames: impl Iterator<Item = Stereo>) {
         let mut q = self.queue.lock().unwrap();
-        for f in pcm.chunks_exact(4) {
-            let s = [i16::from_le_bytes([f[0], f[1]]), i16::from_le_bytes([f[2], f[3]])];
+        for s in frames {
             q.silent_run = if s == [0, 0] { q.silent_run + 1 } else { 0 };
             q.frames.push_back(s);
         }
@@ -72,7 +82,8 @@ impl Player {
             // Sleep until there is something to hear, without an open audio device.
             {
                 let mut q = self.queue.lock().unwrap();
-                while !self.stop.load(Ordering::Relaxed)
+                while !self.steady
+                    && !self.stop.load(Ordering::Relaxed)
                     && (q.silent_run >= SILENCE_LIMIT || q.frames.len() < TARGET as usize)
                 {
                     q = self.wake.wait(q).unwrap();
@@ -151,7 +162,7 @@ impl Player {
                 let done = {
                     let mut q = self.queue.lock().unwrap();
                     mixer.fill(&mut q.frames, out);
-                    q.silent_run >= SILENCE_LIMIT
+                    q.silent_run >= SILENCE_LIMIT && !self.steady
                 };
                 render.ReleaseBuffer(room, 0)?;
                 if done {
@@ -171,7 +182,7 @@ unsafe fn id(device: &IMMDevice) -> Result<String> {
     Ok(text)
 }
 
-struct Event(HANDLE);
+pub struct Event(pub HANDLE);
 impl Drop for Event {
     fn drop(&mut self) {
         unsafe {

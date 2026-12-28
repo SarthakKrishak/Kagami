@@ -52,6 +52,32 @@ pub enum Hit {
     VolumeDown,
     Primary,
     Secondary,
+    // During a phone call:
+    Answer,
+    HangUp,
+    /// Take part in the call from this PC.
+    Talk,
+    Mute,
+    /// Go on talking on the phone.
+    HandBack,
+}
+
+/// What the toolbar offers during a phone call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Strip {
+    #[default]
+    None,
+    Ringing,
+    /// Which of the buttons there are.
+    Call { talk: bool, hang_up: bool },
+    Talking { hang_up: bool },
+}
+
+/// A button on the toolbar: left edge and width in dips.
+pub struct Item {
+    pub hit: Hit,
+    pub x: f32,
+    pub w: f32,
 }
 
 /// Toolbar buttons from the left edge, and from the right edge inwards.
@@ -78,6 +104,7 @@ pub struct Layout {
     pub full: bool,
     /// The toolbar is out, in full screen mode.
     pub bar_out: bool,
+    pub strip: Strip,
 }
 
 impl Layout {
@@ -100,6 +127,7 @@ impl Layout {
             card,
             full: false,
             bar_out: false,
+            strip: Strip::None,
         }
     }
 
@@ -123,6 +151,7 @@ impl Layout {
             card,
             full: true,
             bar_out: false,
+            strip: Strip::None,
         }
     }
 
@@ -138,6 +167,50 @@ impl Layout {
     pub fn buttons(&self) -> (&'static [Hit], &'static [Hit]) {
         let fit = (self.bar.w as f32 / self.scale - 2.0 * PAD - 56.0) / BUTTON;
         (&LEFT[..if fit >= 8.0 { 4 } else { 3 }], &RIGHT[..if fit >= 9.0 { 5 } else { 4 }])
+    }
+
+    /// Every button on the toolbar. In a call, those for the call take the place of others, which are in the menu
+    /// or on the phone's screen as well.
+    pub fn items(&self) -> Vec<Item> {
+        let w = self.bar.w as f32 / self.scale;
+        let (mut left, mut right) = self.buttons();
+        let mut call: Vec<(Hit, f32)> = Vec::new();
+        if self.strip != Strip::None {
+            left = &LEFT[..2];
+            right = &RIGHT[..if w >= 420.0 { 4 } else { 1 }];
+            let room = w - 2.0 * PAD - (left.len() + right.len()) as f32 * BUTTON;
+            call = match self.strip {
+                Strip::Ringing => vec![(Hit::Answer, 44.0), (Hit::HangUp, 44.0)],
+                Strip::Call { talk, hang_up } => {
+                    let wide = if room >= 230.0 { 104.0 } else { 44.0 };
+                    vec![(Hit::Talk, if talk { wide } else { 0.0 }), (Hit::HangUp, if hang_up { 44.0 } else { 0.0 })]
+                }
+                Strip::Talking { hang_up } => {
+                    vec![(Hit::Mute, 36.0), (Hit::HandBack, 36.0), (Hit::HangUp, if hang_up { 44.0 } else { 0.0 })]
+                }
+                Strip::None => vec![],
+            };
+        }
+        let mut items: Vec<Item> =
+            left.iter().enumerate().map(|(i, hit)| Item { hit: *hit, x: PAD + i as f32 * BUTTON, w: BUTTON }).collect();
+        let mut x = w - PAD - right.len() as f32 * BUTTON - call.iter().map(|c| c.1).sum::<f32>();
+        for (hit, w) in call.into_iter().chain(right.iter().rev().map(|hit| (*hit, BUTTON))).filter(|i| i.1 > 0.0) {
+            items.push(Item { hit, x, w });
+            x += w;
+        }
+        items
+    }
+
+    /// The part of the screen that messages are laid out in, in zoomed dips.
+    pub fn card_area(&self) -> (f32, f32) {
+        let s = self.scale * self.zoom();
+        (self.screen.w as f32 / s, self.screen.h as f32 / s)
+    }
+
+    /// Window pixel to a point in that area.
+    pub fn card_point(&self, x: i32, y: i32) -> (f32, f32) {
+        let s = self.scale * self.zoom();
+        ((x - self.screen.x) as f32 / s, (y - self.screen.y) as f32 / s)
     }
 
     /// The power and volume keys are only there while the phone stands upright in its frame.
@@ -158,8 +231,7 @@ impl Layout {
 
     /// The two buttons on message screens, in zoomed dips relative to the screen.
     pub fn card_buttons(&self) -> [(Hit, f32, f32, f32, f32); 2] {
-        let s = self.scale * self.zoom();
-        let (w, h) = (self.screen.w as f32 / s, self.screen.h as f32 / s);
+        let (w, h) = self.card_area();
         [(Hit::Primary, 28.0, h - 128.0, w - 56.0, 42.0), (Hit::Secondary, 28.0, h - 78.0, w - 56.0, 36.0)]
     }
 
@@ -167,14 +239,8 @@ impl Layout {
         if !self.bar.contains(x, y) {
             return Hit::Bar;
         }
-        let slot = |d: i32| {
-            let d = d as f32 / self.scale - PAD;
-            (d >= 0.0).then_some((d / BUTTON) as usize)
-        };
-        let (left, right) = self.buttons();
-        let left = slot(x - self.bar.x).and_then(|i| left.get(i));
-        let right = slot(self.bar.x + self.bar.w - 1 - x).and_then(|i| right.get(i));
-        *left.or(right).unwrap_or(&Hit::Bar)
+        let x = ((x - self.bar.x) as f32 + 0.5) / self.scale;
+        self.items().iter().find(|i| x >= i.x && x < i.x + i.w).map_or(Hit::Bar, |i| i.hit)
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Hit {
@@ -193,8 +259,7 @@ impl Layout {
         }
         if self.screen.contains(x, y) {
             if self.card {
-                let z = s * self.zoom();
-                let (dx, dy) = ((x - self.screen.x) as f32 / z, (y - self.screen.y) as f32 / z);
+                let (dx, dy) = self.card_point(x, y);
                 for (hit, bx, by, bw, bh) in self.card_buttons() {
                     if dx >= bx && dy >= by && dx < bx + bw && dy < by + bh {
                         return hit;
@@ -301,6 +366,34 @@ mod tests {
         }
         let (left, right) = Layout::new(850, (712, 1600), 1.0, false).buttons();
         assert_eq!((left.last(), right.last()), (Some(&Hit::Send), Some(&Hit::Rotate)));
+    }
+
+    #[test]
+    fn call_buttons_fit_at_every_size() {
+        use Hit::*;
+        let strips = [
+            (Strip::Ringing, vec![Answer, HangUp]),
+            (Strip::Call { talk: true, hang_up: true }, vec![Talk, HangUp]),
+            (Strip::Call { talk: false, hang_up: false }, vec![]),
+            (Strip::Talking { hang_up: true }, vec![Mute, HandBack, HangUp]),
+        ];
+        for (strip, expected) in strips {
+            for l in (MIN_LONG as i32..1100)
+                .map(|long| Layout::new(long, (1080, 2424), 1.0, false))
+                .chain([Layout::full((1360, 768), (1080, 2424), 1.0, false)])
+            {
+                let l = Layout { strip, bar_out: true, ..l };
+                let items = l.items();
+                for (a, b) in items.iter().zip(&items[1..]) {
+                    assert!(a.x + a.w <= b.x + 0.01, "{:?} and {:?} overlap at {}", a.hit, b.hit, l.bar.w);
+                }
+                for i in &items {
+                    assert_eq!(l.hit(l.bar.x + (i.x + i.w / 2.0) as i32, l.bar.y + 10), i.hit);
+                }
+                let of_call: Vec<Hit> = items.iter().map(|i| i.hit).filter(|h| expected.contains(h)).collect();
+                assert_eq!((of_call, items[0].hit, items.last().unwrap().hit), (expected.clone(), Close, Menu));
+            }
+        }
     }
 
     #[test]

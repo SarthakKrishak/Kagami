@@ -1,7 +1,7 @@
 //! Minimal client for the local adb server. Talking to it directly over its socket avoids
 //! launching adb.exe for every command.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,9 @@ fn port() -> u16 {
 fn err(msg: impl Into<String>) -> io::Error {
     io::Error::other(msg.into())
 }
+
+/// Kagami's own small program for the phone; see phone/src.
+pub const PHONE_HELPER: &[u8] = include_bytes!("../phone/helper.jar");
 
 /// The phone-side server. It travels inside our own .exe and is copied to the phone on connect.
 pub const PHONE_SERVER: &[u8] = include_bytes!("../runtime/scrcpy-server");
@@ -274,6 +277,109 @@ pub fn push(
     Err(err(String::from_utf8_lossy(&msg).into_owned()))
 }
 
+/// Something in a folder on the phone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub name: String,
+    pub folder: bool,
+    /// Only the size's lowest 32 bits: adb's oldest way of listing works on every phone, but has no more.
+    pub size: u32,
+    /// Seconds since 1970.
+    pub time: u32,
+}
+
+/// Lists folders on the phone, one after the other over one connection.
+pub struct Lister(BufReader<TcpStream>);
+
+impl Lister {
+    pub fn new(serial: &str) -> io::Result<Lister> {
+        let s = open(serial, "sync:")?;
+        s.set_read_timeout(Some(Duration::from_secs(30)))?;
+        Ok(Lister(BufReader::with_capacity(32 << 10, s)))
+    }
+
+    /// Everything in a folder, or nothing if it doesn't exist or is off limits.
+    pub fn list(&mut self, folder: &str) -> io::Result<Vec<Entry>> {
+        // With the slash at the end, a link to a folder counts as that folder.
+        let path = format!("{}/", folder.trim_end_matches('/'));
+        packet(self.0.get_mut(), b"LIST", path.len() as u32, path.as_bytes())?;
+        read_list(&mut self.0)
+    }
+}
+
+fn read_list(from: &mut impl Read) -> io::Result<Vec<Entry>> {
+    let mut found = Vec::new();
+    loop {
+        let mut head = [0u8; 20]; // "DENT", mode, size, time, length of the name
+        from.read_exact(&mut head)?;
+        let n = |i: usize| u32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+        match &head[..4] {
+            b"DENT" if n(16) <= 4096 => {}
+            b"DONE" => return Ok(found),
+            _ => return Err(err("unexpected reply from the phone")),
+        }
+        let mut name = vec![0u8; n(16) as usize];
+        from.read_exact(&mut name)?;
+        let kind = n(4) & 0o170000;
+        // Names that aren't valid text couldn't be asked for again.
+        let Ok(name) = String::from_utf8(name) else { continue };
+        if name != "." && name != ".." && matches!(kind, 0o040000 | 0o100000) {
+            found.push(Entry { name, folder: kind == 0o040000, size: n(8), time: n(12) });
+        }
+    }
+}
+
+/// Text as one word of a shell command, whatever is in it.
+pub fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Copies a file from the phone. `progress` receives the number of bytes so far and in total, and returns false
+/// to stop. The phone sends piece by piece, on demand: a file sent in one go would hold up the picture and taps,
+/// which share its connection.
+pub fn pull(serial: &str, remote: &str, to: &mut impl Write, mut progress: impl FnMut(u64, u64) -> bool) -> io::Result<()> {
+    const PIECE: u64 = 256 << 10;
+    const AHEAD: u64 = 2;
+    let cmd = format!(
+        "exec:f={}; stat -c %s \"$f\" 2>&1 || exit; exec 3<\"$f\" || exit; \
+         while read x; do dd bs=65536 count=4 <&3 2>/dev/null || exit; done",
+        quote(remote)
+    );
+    let mut s = open(serial, &cmd)?;
+    s.set_read_timeout(Some(Duration::from_secs(20)))?;
+    s.set_write_timeout(Some(Duration::from_secs(20)))?;
+    let mut line = Vec::new();
+    let mut byte = [0u8; 1];
+    while s.read(&mut byte)? == 1 && byte[0] != b'\n' && line.len() < 300 {
+        line.push(byte[0]);
+    }
+    let said = String::from_utf8_lossy(&line).trim().to_string();
+    let Ok(total) = said.parse::<u64>() else {
+        crate::log!("the phone can't read a file: {said}");
+        return Err(err("the phone can't read this file"));
+    };
+    let mut buf = vec![0u8; 64 << 10];
+    let (mut asked, mut done) = (0, 0);
+    while done < total {
+        while asked < total && asked < done + AHEAD * PIECE {
+            s.write_all(b"\n")?;
+            asked += PIECE;
+        }
+        let want = (total - done).min(buf.len() as u64) as usize;
+        match s.read(&mut buf[..want])? {
+            0 => return Err(err("the phone stopped sending")),
+            n => {
+                to.write_all(&buf[..n])?;
+                done += n as u64;
+            }
+        }
+        if !progress(done, total) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device {
     pub serial: String,
@@ -371,6 +477,34 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), ADB_FILES.len(), "no temporary files left");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn folder_listing() {
+        let entry = |mode: u32, size: u32, name: &[u8]| {
+            let numbers = [mode, size, 1_700_000_000, name.len() as u32].map(u32::to_le_bytes).concat();
+            [&b"DENT"[..], &numbers, name].concat()
+        };
+        let mut all = [
+            entry(0o040771, 4096, b"."),
+            entry(0o040771, 4096, b"Camera"),
+            entry(0o100660, 5, "Fr\u{fc}hling 1.jpg".as_bytes()),
+            entry(0o120777, 5, b"link"),
+            entry(0o100660, 5, b"\xff\xfe"),
+        ]
+        .concat();
+        assert!(read_list(&mut &all[..]).is_err(), "cut off");
+        all.extend([b"DONE".as_slice(), &[0; 16]].concat());
+        let found = read_list(&mut &all[..]).unwrap();
+        let names: Vec<_> = found.iter().map(|e| (e.name.as_str(), e.folder)).collect();
+        assert_eq!(names, [("Camera", true), ("Fr\u{fc}hling 1.jpg", false)]);
+        assert_eq!((found[1].size, found[1].time), (5, 1_700_000_000));
+    }
+
+    #[test]
+    fn nothing_escapes_the_quotes() {
+        assert_eq!(quote("a b"), "'a b'");
+        assert_eq!(quote("x'; reboot; '"), r"'x'\''; reboot; '\'''");
     }
 
     #[test]

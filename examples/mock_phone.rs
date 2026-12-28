@@ -3,6 +3,10 @@
 //!
 //!   cargo run --example mock_phone -- <port> <log file> [still|moving] [unauthorized] [unplugged] [clip] [notaps] [slow]
 //!       [noencoder] [nopicture] [silent] [garbage] [unreadable] [upright]
+//!       [call|appcall|deafcall|oldcall] [notices] [slowfiles] [nohelper]
+//!
+//! With "call" it rings two seconds after Kagami's helper starts; "appcall" is one that only its app can answer,
+//! "deafcall" one whose sound the phone doesn't give away after all, and "oldcall" one on a phone that says so at once.
 //!
 //! Then start Kagami with ANDROID_ADB_SERVER_PORT=<port>.
 
@@ -57,6 +61,8 @@ struct Phone {
     /// Switched to Wi-Fi with "tcpip:5555"; then also listed under its network address once connected.
     tcpip: AtomicBool,
     on_wifi: AtomicBool,
+    /// The options that need nothing more than being looked up.
+    options: Vec<String>,
     /// finger position in video pixels, or u32::MAX
     finger: [AtomicU32; 2],
     generation: AtomicU32,
@@ -67,6 +73,9 @@ impl Phone {
         if let Some(f) = self.log.lock().unwrap().as_mut() {
             let _ = writeln!(f, "{}", s.as_ref());
         }
+    }
+    fn has(&self, option: &str) -> bool {
+        self.options.iter().any(|o| o == option)
     }
     fn size(&self, max: u32) -> (u32, u32) {
         let (w, h) = ((1080 * max / 2424) & !7, max & !7);
@@ -128,7 +137,7 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
     if let Some(at) = req.strip_prefix("shell:").and_then(|r| r.find("CLASSPATH=")) {
         let cmd = &req[6 + at + 10..];
         s.write_all(b"OKAY")?;
-        p.log(format!("SERVER {}{cmd}", if at > 0 { "(upright first) " } else { "" }));
+        p.log(format!("SERVER {}{cmd}", if req.contains("kagami-turned") { "(upright first) " } else { "" }));
         if p.noencoder.load(Relaxed) && !cmd.contains("video_encoder=") {
             return s.write_all(b"[server] ERROR: Could not open video encoder\r\n");
         }
@@ -185,7 +194,19 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
         turn(false);
         return Ok(());
     }
+    if req.starts_with("exec:CLASSPATH=") {
+        return helper(p, s);
+    }
+    if let Some(cmd) = req.strip_prefix("exec:f='") {
+        return send_file(p, s, cmd.split("'; stat").next().unwrap());
+    }
+    if req.starts_with("exec:exec logcat") {
+        return event_log(p, s);
+    }
     p.log(format!("RUN {req}"));
+    if req.contains("cmd notification get") {
+        return s.write_all(notification(&req).as_bytes());
+    }
     match req.as_str() {
         "exec:cat" => {
             let mut b = [0; 256];
@@ -211,6 +232,215 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
     }
 }
 
+/// What is in a folder: (name, is a folder, size, age in minutes).
+fn folder(path: &str) -> Vec<(String, bool, u32, u32)> {
+    let file = |name: &str, size, age| (name.to_string(), false, size, age);
+    let dir = |name: &str| (name.to_string(), true, 4096, 0);
+    match path.trim_end_matches('/') {
+        "/sdcard" => vec![dir("."), dir(".."), dir("Download"), dir("DCIM"), dir("Android"), dir("empty"), dir(".thumbs"), file("notes.txt", 90, 5)],
+        "/sdcard/DCIM" => vec![dir("Camera"), dir("Screenshots"), dir(".hidden")],
+        "/sdcard/DCIM/Camera" => (0..240)
+            .map(|i| match i {
+                3 => file("VID_20261228_1642.mp4", 48_211_034, i * 37),
+                _ => file(&format!("IMG_20261228_{:04}.jpg", 1700 - i), 2_400_000 + i * 31_337, i * 37),
+            })
+            .collect(),
+        "/sdcard/DCIM/Screenshots" => vec![file("Screenshot 2026-12-28.png", 812_000, 12)],
+        "/sdcard/Download" => vec![
+            file("Ticket Berlin \u{2192} Zürich (final).pdf", 340_123, 8),
+            file("it's; reboot.txt", 41, 60),
+            file("what: is <this>?.zip", 9_000_000, 3000),
+            file("song.mp3", 5_100_000, 800),
+            file("app.apk", 22_000_000, 90_000),
+            file("nothing.bin", 0, 1),
+        ],
+        _ => vec![],
+    }
+}
+
+/// Kagami's own way of copying: the size, then a piece for every line it sends.
+fn send_file(p: Arc<Phone>, mut s: TcpStream, quoted: &str) -> io::Result<()> {
+    let path = quoted.replace("'\\''", "'");
+    let (parent, name) = path.rsplit_once('/').unwrap();
+    let Some((_, _, size, _)) = folder(parent).into_iter().find(|f| f.0 == name) else {
+        p.log(format!("PULL unknown {path}"));
+        return s.write_all(b"stat: No such file or directory\n");
+    };
+    p.log(format!("PULL {path}"));
+    s.write_all(format!("{size}\n").as_bytes())?;
+    let (mut done, mut asked) = (0, [0u8; 1]);
+    while s.read(&mut asked)? == 1 {
+        let n = (size - done).min(256 << 10);
+        s.write_all(&vec![name.len() as u8; n as usize])?;
+        done += n;
+        thread::sleep(Duration::from_millis(if p.has("slowfiles") { 60 } else { 3 }));
+    }
+    p.log(format!("PULLED {done} of {size}"));
+    Ok(())
+}
+
+const NOTICES: [(&str, &str, &str, &str); 3] = [
+    ("com.example.chat", "Mum", "Are you coming\nfor dinner tonight?", "flags=0x10 color=0xff112233 category=msg"),
+    ("com.example.music", "Now playing", "Some song", "flags=0x62 category=transport"),
+    ("com.unknown.mailer", "Your parcel arrives today", "Between 10:00 and 12:00", "flags=AUTO_CANCEL"),
+];
+
+/// A few new notifications, some seconds apart.
+fn event_log(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
+    p.log("WATCHING");
+    s.write_all(b"--------- beginning of events\n")?;
+    if p.has("notices") {
+        for (i, (package, _, _, about)) in NOTICES.iter().enumerate() {
+            thread::sleep(Duration::from_millis(1800));
+            s.write_all(format!("[10123,4567,{package},{i},null,0,Notification(channel=c {about} vis=PRIVATE),0]\n").as_bytes())?;
+        }
+    }
+    if p.has("call") || p.has("appcall") {
+        thread::sleep(Duration::from_millis(2100));
+        s.write_all(b"[1000,1,com.android.dialer,9,null,0,Notification(channel=c flags=0x62 category=call vis=PUBLIC),0]\n")?;
+    }
+    let _ = s.read(&mut [0; 1]);
+    p.log("WATCHING over");
+    Ok(())
+}
+
+fn notification(req: &str) -> String {
+    let key = req.split('\'').nth(1).unwrap();
+    let package = key.split('|').nth(1).unwrap();
+    let (title, text) = NOTICES.iter().find(|n| n.0 == package).map_or(("Alex Example", "Incoming call"), |n| (n.1, n.2));
+    format!(
+        "NotificationRecord(0x0a: pkg={package} user=UserHandle{{0}} id=0 tag=null importance=4 key={key}: Notification(x))\n  uid=1\n  \
+         extras={{\n    android.title=String ({title})\n    android.text=String ({text})\n    android.showWhen=Boolean (true)\n  }}\n"
+    )
+}
+
+/// Behaves like phone/src/kagami/Helper.java.
+fn helper(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
+    if p.has("nohelper") {
+        return s.write_all(b"Aborted");
+    }
+    p.log("HELPER");
+    s.write_all(b"KGM1")?;
+    let out = Arc::new(Mutex::new(s.try_clone()?));
+    let send = {
+        let out = out.clone();
+        move |kind: u8, content: &[u8]| {
+            out.lock().unwrap().write_all(&[&[kind][..], &(content.len() as u32).to_be_bytes(), content].concat())
+        }
+    };
+    let talking = Arc::new(AtomicBool::new(false));
+    let can_talk = !p.has("oldcall") as u8;
+    let app = p.has("appcall");
+    send(b'S', &[0, 0])?;
+    if ["call", "appcall", "deafcall", "oldcall"].iter().any(|c| p.has(c)) {
+        let send = send.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(2));
+            let _ = send(b'S', &[if app { 2 } else { 1 }, can_talk]);
+            if app {
+                thread::sleep(Duration::from_secs(3)); // someone answers on the phone
+                let _ = send(b'S', &[4, 1]);
+            }
+        });
+    }
+    let (mut voice, mut loudest) = (0, 0);
+    loop {
+        let mut head = [0u8; 5];
+        if s.read_exact(&mut head).is_err() {
+            p.log(format!("HELPER over, talking {}, voice {voice} pieces, loudest {loudest}", talking.load(Relaxed)));
+            talking.store(false, Relaxed);
+            return Ok(());
+        }
+        let mut b = vec![0; u32::from_be_bytes(head[1..].try_into().unwrap()) as usize];
+        s.read_exact(&mut b)?;
+        match head[0] {
+            b'V' => {
+                voice += 1;
+                loudest = loudest.max(b.chunks(2).map(|v| i16::from_le_bytes([v[0], v[1]]).unsigned_abs()).max().unwrap());
+                if voice % 50 == 0 {
+                    p.log(format!("VOICE {voice} pieces of {}, {}", b.len(), if loudest == 0 { "silent" } else { "with sound" }));
+                    loudest = 0;
+                }
+            }
+            b'A' => {
+                p.log("ANSWER");
+                thread::sleep(Duration::from_millis(400));
+                send(b'S', &[3, can_talk])?;
+            }
+            b'H' => {
+                p.log("HANG UP");
+                if talking.swap(false, Relaxed) {
+                    send(b'R', &[0; 4])?;
+                }
+                send(b'S', &[0, 0])?;
+            }
+            b'T' => {
+                p.log(format!("TALK {}", b[0]));
+                if b[0] == 0 || p.has("deafcall") {
+                    talking.store(false, Relaxed);
+                    send(b'R', &[0; 4])?;
+                    continue;
+                }
+                talking.store(true, Relaxed);
+                send(b'R', &48_000u32.to_be_bytes())?;
+                let (send, talking) = (send.clone(), talking.clone());
+                thread::spawn(move || {
+                    let begin = Instant::now();
+                    for i in 1.. {
+                        // Far too quiet to hear, but not silence.
+                        let quiet: Vec<u8> = (0..960).flat_map(|k: i16| (k & 1).to_le_bytes()).collect();
+                        if !talking.load(Relaxed) || send(b'V', &quiet).is_err() {
+                            return;
+                        }
+                        thread::sleep(Duration::from_millis(i * 20).saturating_sub(begin.elapsed()));
+                    }
+                });
+            }
+            b'I' => {
+                let package = String::from_utf8_lossy(&b).into_owned();
+                p.log(format!("DESCRIBE {package}"));
+                let known = package == "com.example.chat";
+                let icon = if known { png_icon() } else { vec![] };
+                let name = if known { "Example Chat\0" } else { "" };
+                send(b'I', &[&b[..], b"\0", name.as_bytes(), &icon].concat())?;
+            }
+            b'M' => {
+                let path = String::from_utf8_lossy(&b[4..]).into_owned();
+                let picture = if path.ends_with("0.jpg") { vec![] } else { bitmap(path.bytes().map(u32::from).sum()) };
+                send(b'M', &[&b[..4], &picture].concat())?;
+            }
+            _ => p.log(format!("SAYS {}", head[0] as char)),
+        }
+    }
+}
+
+/// The first PNG inside Kagami's own icon, in place of an app's.
+fn png_icon() -> Vec<u8> {
+    let ico = include_bytes!("../assets/app.ico");
+    let find = |what: &[u8]| ico.windows(what.len()).position(|w| w == what);
+    let start = find(b"\x89PNG").expect("the icon has a PNG");
+    let end = start + ico[start..].windows(4).position(|w| w == b"IEND").unwrap() + 8;
+    ico[start..end].to_vec()
+}
+
+/// A .bmp with a different sky each time, in place of a thumbnail.
+fn bitmap(seed: u32) -> Vec<u8> {
+    const N: u32 = 120;
+    let mut b = b"BM".to_vec();
+    for v in [54 + N * N * 4, 0, 54, 40, N, N, 1 | 32 << 16, 0, N * N * 4, 0, 0, 0, 0] {
+        b.extend(v.to_le_bytes());
+    }
+    for y in 0..N {
+        for x in 0..N {
+            let hill = 40 + ((x + seed * 7) as f32 / 17.0).sin().abs() as u32 * 9 + (x * (seed % 5)) / 12;
+            let sky = [200 - y / 2, 90 + seed % 90 + y / 3, 60 + (seed * 13) % 150];
+            let c = if y < hill { [50, 70 + (seed * 3) % 60, 40 + y] } else { sky };
+            b.extend([c[0] as u8, c[1] as u8, c[2] as u8, 255]);
+        }
+    }
+    b
+}
+
 fn sync(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
     let (mut name, mut total) = (String::new(), 0usize);
     loop {
@@ -223,12 +453,28 @@ fn sync(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
                 s.read_exact(&mut b)?;
                 name = String::from_utf8_lossy(&b).into_owned();
             }
+            b"LIST" => {
+                let mut b = vec![0; n];
+                s.read_exact(&mut b)?;
+                let path = String::from_utf8_lossy(&b).into_owned();
+                p.log(format!("LIST {path}"));
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as u32;
+                let mut out = Vec::new();
+                for (name, dir, size, age) in folder(&path) {
+                    let mode: u32 = if dir { 0o040771 } else { 0o100660 };
+                    out.extend(b"DENT");
+                    out.extend([mode, size, now - age * 60, name.len() as u32].iter().flat_map(|v| v.to_le_bytes()));
+                    out.extend(name.as_bytes());
+                }
+                out.extend([&b"DONE"[..], &[0; 16]].concat());
+                s.write_all(&out)?;
+            }
             // Names with "taken" in them exist already, until they get a number.
             b"STAT" => {
                 let mut b = vec![0; n];
                 s.read_exact(&mut b)?;
                 let name = String::from_utf8_lossy(&b);
-                let mode: u32 = if name.contains("taken") && !name.contains("(1)") { 0o100644 } else { 0 };
+                let mode: u32 = if name.contains("taken") && !name.contains("(1)") || name.ends_with("base.jar") { 0o100644 } else { 0 };
                 p.log(format!("STAT {name}"));
                 s.write_all(&[&b"STAT"[..], &mode.to_le_bytes(), &[0; 8]].concat())?;
             }
@@ -332,6 +578,11 @@ fn controls(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
                     p.landscape.fetch_xor(true, Relaxed);
                     p.generation.fetch_add(1, Relaxed);
                 }
+            }
+            16 => {
+                let mut name = vec![0; take::<1>(&mut s)?[0] as usize];
+                s.read_exact(&mut name)?;
+                p.log(format!("START {}", String::from_utf8_lossy(&name)));
             }
             17 => {
                 p.log("RESET-VIDEO");
@@ -529,7 +780,7 @@ fn encode(t: &IMFTransform, nv12: &[u8], n: u64) -> windows::core::Result<Vec<(b
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let port: u16 = args.first().and_then(|p| p.parse().ok()).unwrap_or(5099);
-    let p = Arc::new(Phone::default());
+    let p = Arc::new(Phone { options: args.clone(), ..Default::default() });
     p.finger[0].store(u32::MAX, Relaxed);
     *p.log.lock().unwrap() = args.get(1).map(|f| File::create(f).unwrap());
     p.clip.store(args.iter().any(|a| a == "clip"), Relaxed);

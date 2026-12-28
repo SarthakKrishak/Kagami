@@ -45,6 +45,8 @@ pub enum Msg {
     SetClipboard { sequence: u64, paste: bool, text: String },
     SetDisplayPower(bool),
     Rotate,
+    /// Opens the app with this package name.
+    StartApp(String),
     /// Start the picture afresh, with a complete one.
     ResetVideo,
     ScanFile(String),
@@ -91,6 +93,11 @@ impl Msg {
             }
             Msg::SetDisplayPower(on) => b.extend([10, *on as u8]),
             Msg::Rotate => b.push(11),
+            Msg::StartApp(package) => {
+                let name = truncate(package, 255);
+                b.extend([16, name.len() as u8]);
+                b.extend(name.as_bytes());
+            }
             Msg::ResetVideo => b.push(17),
             Msg::ScanFile(path) => {
                 b.push(22);
