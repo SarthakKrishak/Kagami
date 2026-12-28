@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kagami: your Android phone on your PC</title>
-<meta name="description" content="Kagami puts your Android phone in a window on your Windows PC, or full screen. Tap, type, move files both ways, see notifications and answer calls. Free, one file, no account.">
-<meta name="theme-color" content="#d3f1e6">
+<meta name="description" content="Kagami opens your Android phone in a window on Windows. Tap, type, answer calls and move files without picking it up. Free.">
+<meta name="theme-color" content="#ffffff">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Kagami: your Android phone on your PC">
-<meta property="og:description" content="Tap, type, move files both ways, see notifications and answer calls. Free, one file, no account.">
+<meta property="og:description" content="Tap, type, answer calls and move files without picking up your phone. Free for Windows.">
 <meta property="og:url" content="https://kagami.imaginum.in/">
 <link rel="canonical" href="https://kagami.imaginum.in/">
 <meta property="og:image" content="https://kagami.imaginum.in/og.png">
@@ -17,281 +17,170 @@
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@500;700;900&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400..700&display=swap">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<header class="hero">
-  <svg class="scene" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMax slice" aria-hidden="true">
-    <defs>
-      <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#bfeadd"/><stop offset="1" stop-color="#f3fbef"/></linearGradient>
-      <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#a5ddd0"/><stop offset=".45" stop-color="#2f8f8d"/><stop offset="1" stop-color="#06282b"/></linearGradient>
-      <linearGradient id="hill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#12666a"/><stop offset="1" stop-color="#3f9f9a"/></linearGradient>
-      <g id="land">
-        <path d="M0 640v-52c70-26 120-20 190-8s130-34 220-30 120 34 210 18 150-70 260-60 160 40 260 26 190-60 300-44v150z" fill="#a9ddcf"/>
-        <path d="M690 640c150-30 260-120 372-258 14-16 24-12 38-8l26-10 28 11c16-5 28-4 42 13 90 112 160 180 244 214v38z" fill="url(#hill)"/>
-        <path d="M1062 382c14-16 24-12 38-8l26-10 28 11c16-5 28-4 42 13l40 48-30-10-22 26-28-30-30 34-26-30-30 18-34-8z" fill="#f6fcf7"/>
-        <path d="M470 640c120-4 170-26 290-24s170 8 280-6 180-26 280-14 70 10 120 6v38z" fill="#1c7a78"/>
-      </g>
-    </defs>
-    <path d="M0 0h1440v642H0z" fill="url(#sky)"/>
-    <circle cx="850" cy="360" r="190" fill="#ff4b2b"/>
-    <use href="#land"/>
-    <path d="M0 640h1440v260H0z" fill="url(#sea)"/>
-    <g opacity=".42"><use href="#land" transform="matrix(1 0 0 -.72 0 1101)"/></g>
-    <g fill="#ff4b2b" opacity=".8"><rect x="672" y="654" width="356" height="13" rx="6.500"/><rect x="700" y="678" width="300" height="12" rx="6"/><rect x="730" y="702" width="246" height="11" rx="5.500"/><rect x="768" y="726" width="168" height="10" rx="5"/><rect x="808" y="750" width="86" height="8" rx="4"/></g>
-    <g fill="#fff" opacity=".28"><rect x="1110" y="690" width="220" height="4" rx="2"/><rect x="180" y="772" width="150" height="4" rx="2"/><rect x="1190" y="738" width="130" height="4" rx="2"/></g>
-  </svg>
-
+<header>
   <nav class="in" aria-label="Page">
-    <a class="brand" href="/"><img src="/icon.svg" width="36" height="36" alt="">Kagami</a>
-    <a class="link" href="#features">Features</a><a class="link" href="#safe">Safety</a><a class="link" href="#setup">Set up</a><a class="link" href="#controls">Controls</a><a class="link" href="#questions">Questions</a>
-    <a class="small-get" href="/Kagami.exe" download>Download</a>
+    <a class="brand" href="/"><img src="/icon.svg" width="34" height="34" alt="">Kagami</a>
+    <a href="#demo">Demo</a><a href="#setup">Set up</a><a href="#safe">Safety</a><a href="#questions">Questions</a>
   </nav>
-
-  <div class="in lead">
+  <div class="hero">
     <div class="copy">
-      <h1>Use your phone without picking it up</h1>
-      <p>Kagami puts your Android phone in a window on your PC. Tap with the mouse, type on your keyboard and move files both ways. Its notifications show up on the PC, and you can answer its calls there too.</p>
-      <div class="cta"><a class="get" href="/Kagami.exe" download>
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.100 10.500 4v7.300H3zM11.700 3.850 21 2.500v8.800h-9.300zM3 12.600h7.500v7.300L3 18.850zM11.700 12.600H21v8.900l-9.300-1.350z"/></svg>
-        Download for Windows</a>
-      <button class="watch" type="button" data-tour><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4v16l14-8z"/></svg><span>Watch it work</span></button></div>
-      <p class="fine">Version <span id="version">1.3</span>. Free, one file, <span id="size">10 MB</span>. For any brand of Android phone, on 64-bit Windows 10 or 11. <a href="#open">Windows will show a warning</a>.</p>
+      <h1>Your phone, on your PC</h1>
+      <p>Kagami opens your Android phone in a window on Windows. Tap, type, answer calls and move files without picking it up.</p>
+      <a class="get" href="/Kagami.exe" download><svg viewBox="0 0 24 24" class="solid" aria-hidden="true"><path d="M3 5.100 10.500 4v7.300H3zM11.700 3.850 21 2.500v8.800h-9.300zM3 12.600h7.500v7.300L3 18.850zM11.700 12.600H21v8.900l-9.300-1.350z"/></svg>Download for Windows</a>
+      <p class="fine">Free. Version <span id="version">1.3</span>, <span id="size">10 MB</span>, for 64-bit Windows 10 and 11.</p>
     </div>
-
-    <div class="demo" id="demo" role="group" aria-label="Interactive demo: a simulated phone and its window on the PC">
-      <svg class="cursor" id="cursor" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M4 2v18l5-4.600 3.200 7 3.600-1.600-3.200-6.800H20z"/></svg>
-      <div class="desk">
-        <button class="file" id="lake" type="button"><span class="thumb"></span>lake.jpg</button>
-        <button class="file" id="shot" type="button" hidden><span class="thumb"></span><span class="name">Screenshot</span></button>
-      </div>
-      <button class="toast" id="toast" type="button" hidden><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 4h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-5 4v-4H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z"/></svg></span><b>Maya</b><span>Can you bring the lake photo?</span><small>From your phone, by Kagami</small></button>
-      <figure class="win-fig">
-        <div class="win" id="win" tabindex="-1">
-          <div class="bar">
-            <span class="bar-row bar-call" hidden>
-              <button type="button" data-win="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
-              <span class="who"><b>Maya</b><small></small></span>
-              <button type="button" class="green" data-do="answer" aria-label="Answer on this PC"><svg viewBox="0 0 24 24" class="solid"><path d="M6.600 10.800a15 15 0 0 0 6.600 6.600l2.200-2.200a1 1 0 0 1 1-.25 11.400 11.400 0 0 0 3.600.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.500a1 1 0 0 1 1 1 11.400 11.400 0 0 0 .6 3.600 1 1 0 0 1-.25 1z"/></svg></button>
-              <button type="button" class="green talk" data-win="talk">Talk here</button>
-              <button type="button" data-win="mute" aria-label="Mute the microphone" aria-pressed="false"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/></svg></button>
-              <button type="button" data-win="hand" aria-label="Talk on the phone instead"><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.500"/><path d="M11 18h2"/></svg></button>
-              <button type="button" class="red" data-do="hangup" aria-label="Hang up"><svg viewBox="0 0 24 24" class="solid"><path d="M6.600 10.800a15 15 0 0 0 6.600 6.600l2.200-2.200a1 1 0 0 1 1-.25 11.400 11.400 0 0 0 3.600.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.500a1 1 0 0 1 1 1 11.400 11.400 0 0 0 .6 3.600 1 1 0 0 1-.25 1z"/></svg></button>
-            </span>
-            <span class="bar-row bar-main">
-              <button type="button" data-win="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
-              <button type="button" data-win="min" aria-label="Minimise"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
-              <button type="button" data-win="full" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg></button>
-              <b>Phone</b>
-              <button type="button" data-do="back" aria-label="Back"><svg viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button>
-              <button type="button" data-do="home" aria-label="Home"><svg viewBox="0 0 24 24"><path d="m4 11 8-7 8 7v9h-5v-6H9v6H4z"/></svg></button>
-              <button type="button" data-do="recents" aria-label="Recent apps"><svg viewBox="0 0 24 24"><path d="M7 5h10v14H7zM3 8v8M21 8v8"/></svg></button>
-              <button type="button" data-win="menu" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 24 24" class="dots"><circle cx="5" cy="12" r="1.700"/><circle cx="12" cy="12" r="1.700"/><circle cx="19" cy="12" r="1.700"/></svg></button>
-            </span>
-            <span class="bar-note" role="status"></span>
-          </div>
-          <div class="menu" id="menu" hidden>
-            <div class="tiles">
-              <button type="button" data-win="full"><svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg><span id="fullname">Full screen</span></button>
-              <button type="button" data-win="rotate"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 1 5 7.400M20 21v-5h-5"/><circle cx="12" cy="12" r="1.200"/></svg>Rotate</button>
-              <button type="button" data-win="shot"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="3.700"/></svg>Screenshot</button>
-              <button type="button" data-win="send"><svg viewBox="0 0 24 24"><path d="M4 20 21 12 4 4l3 8zM7 12h14"/></svg>Send files</button>
-            </div>
-            <button type="button" class="line" data-win="get">Get files from the phone</button>
-            <button type="button" class="switch" data-win="audio" aria-pressed="true">Phone sound on this PC</button>
-            <button type="button" class="switch" data-win="notices" aria-pressed="true">Notifications on this PC</button>
-            <button type="button" class="switch" data-win="dark" aria-pressed="false">Keep phone's screen dark</button>
-          </div>
-          <div class="frame">
-            <button class="key power" type="button" data-do="power" aria-label="Power key"></button>
-            <button class="key up" type="button" data-do="vol+" aria-label="Volume up"></button>
-            <button class="key down" type="button" data-do="vol-" aria-label="Volume down"></button>
-            <div class="glass"><div class="scr" data-live></div></div>
-          </div>
-        </div>
-        <button class="reopen" id="reopen" type="button" hidden><img src="/icon.svg" width="64" height="64" alt="">Open Kagami</button>
-        <figcaption>In a window on your PC</figcaption>
-      </figure>
-      <figure class="real-fig">
-        <div class="real" id="real"><div class="glass"><div class="scr" aria-hidden="true"></div></div></div>
-        <figcaption id="realcap">Your phone on the desk</figcaption>
-      </figure>
-    </div>
+    <svg class="picture" viewBox="0 0 1000 680" preserveAspectRatio="xMinYMid slice" role="img" aria-label="A PC screen with a phone in a window next to a document">
+      <defs>
+        <linearGradient id="wall" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff8a5c"/><stop offset=".5" stop-color="#ff4b2b"/><stop offset="1" stop-color="#d42c0c"/></linearGradient>
+        <linearGradient id="disc" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffc39f"/><stop offset="1" stop-color="#ff6a40" stop-opacity="0"/></linearGradient>
+        <radialGradient id="dawn" gradientUnits="userSpaceOnUse" cx="265" cy="806" r="690"><stop offset=".46" stop-color="#ffb27a"/><stop offset=".52" stop-color="#f0643c"/><stop offset=".7" stop-color="#7a1f2b"/><stop offset="1" stop-color="#120f1a"/></radialGradient>
+        <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4a1a24"/><stop offset=".09" stop-color="#170d16"/><stop offset="1" stop-color="#0e0b14"/></linearGradient>
+        <clipPath id="photo"><rect x="430" y="300" width="560" height="182" rx="12"/></clipPath><clipPath id="pc"><rect x="14" y="14" width="1100" height="652" rx="20"/></clipPath><clipPath id="glass"><rect x="146" y="120" width="238" height="500" rx="32"/></clipPath>
+        <filter id="far" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#5a1204" flood-opacity=".42"/></filter>
+      </defs>
+      <rect width="1140" height="680" rx="32" fill="#161618"/>
+      <g clip-path="url(#pc)">
+        <path d="M0 0h1140v680H0z" fill="url(#wall)"/><circle cx="620" cy="500" r="380" fill="url(#disc)" opacity=".75"/>
+        <g filter="url(#far)"><rect x="330" y="112" width="720" height="440" rx="14" fill="#fff"/></g>
+        <path d="M330 126a14 14 0 0 1 14-14h692v44H330z" fill="#f1f1f3"/>
+        <g fill="#d5d6da"><circle cx="1018" cy="134" r="6"/><rect x="430" y="128" width="128" height="12" rx="6"/></g>
+        <text x="430" y="216" fill="#1a1a1d" font-size="34" font-weight="600" letter-spacing="-1.2">Weekend by the sea</text>
+        <g fill="#e4e5e8"><rect x="430" y="244" width="470" height="11" rx="5.500"/><rect x="430" y="268" width="510" height="11" rx="5.500"/><rect x="430" y="506" width="490" height="11" rx="5.500"/></g>
+        <g clip-path="url(#photo)"><path d="M430 300h560v182H430z" fill="#ffd9b8"/><circle cx="700" cy="396" r="46" fill="#fff6e8"/><path d="M430 404h560v78H430z" fill="#2f6f86"/><path d="M430 420c70-60 120-66 190-16H430zM780 404c60-44 120-52 210-30v30z" fill="#7d3b46"/><path d="M430 452c120-26 230 14 330 4s150-24 230-14v40H430z" fill="#1f5268"/></g>
+        <rect x="0" y="622" width="1140" height="46" fill="#fff" fill-opacity=".86"/>
+        <g><rect x="520" y="631" width="28" height="28" rx="7" fill="#c9cbd1"/><rect x="560" y="631" width="28" height="28" rx="7" fill="#c9cbd1"/><rect x="600" y="631" width="28" height="28" rx="7" fill="#e5381a"/><rect x="607" y="661.500" width="14" height="2.500" rx="1.250" fill="#e5381a"/><rect x="640" y="631" width="28" height="28" rx="7" fill="#c9cbd1"/></g>
+        <g filter="url(#far)"><rect x="136" y="58" width="258" height="44" rx="15" fill="#1b1b1f"/><rect x="136" y="110" width="258" height="520" rx="42" fill="#0a0a0c"/></g>
+        <rect x="136.750" y="110.750" width="256.500" height="518.500" rx="41.250" fill="none" stroke="#5e6068" stroke-width="1.500"/><path d="M394 236h4v38h-4zM394 292h4v62h-4z" fill="#3c3d44"/>
+        <g fill="none" stroke="#e9eaee" stroke-width="2.300" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(148 71) scale(0.72)"><path d="m6 6 12 12M18 6 6 18"/></g><g transform="translate(174 71) scale(0.72)"><path d="M5 12h14"/></g><g transform="translate(312 71) scale(0.72)"><path d="M20 12H4m7-7-7 7 7 7"/></g><g transform="translate(338 71) scale(0.72)"><path d="m4 11 8-7 8 7v9h-5v-6H9v6H4z"/></g></g><g fill="#e9eaee"><circle cx="370" cy="80" r="1.500"/><circle cx="375" cy="80" r="1.500"/><circle cx="380" cy="80" r="1.500"/></g>
+        <text x="254" y="85" fill="#fff" font-size="14" font-weight="600" text-anchor="middle">My phone</text>
+        <g clip-path="url(#glass)"><path d="M140 110h250v520H140z" fill="url(#dawn)"/><circle cx="265" cy="806" r="322" fill="#ffb27a" opacity=".5"/><circle cx="265" cy="806" r="317" fill="#fff0dc"/><circle cx="265" cy="811" r="317" fill="url(#rim)"/></g>
+        <circle cx="265" cy="142" r="6.500" fill="#000"/>
+        <g fill="#fff"><text x="265" y="258" font-size="68" font-weight="500" letter-spacing="-3" text-anchor="middle">10:09</text><text x="265" y="286" font-size="15" font-weight="500" text-anchor="middle">Monday, December 28</text><rect x="222" y="604" width="86" height="4" rx="2" opacity=".85"/></g>
+      </g>
+    </svg>
   </div>
-
-  <div class="try"><div class="in">
-    <p aria-live="polite"><b id="trytitle">Try it here</b><span id="hint">Click either phone and both change. It's a demo in your browser, not a real phone.</span></p>
-    <div class="chips">
-      <button type="button" class="tour" data-tour><svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4v16l14-8z"/></svg><span>Watch it work</span></button>
-      <button type="button" data-try="reply">Reply to Maya</button>
-      <button type="button" data-try="call">Take a call</button>
-      <button type="button" data-try="drop">Drop in a photo</button>
-      <button type="button" data-try="get">Get a photo from it</button>
-      <button type="button" data-try="notice">Get a notification</button>
-      <button type="button" data-try="play">Play a song</button>
-      <button type="button" data-try="sketch">Draw with the mouse</button>
-      <button type="button" data-try="turn">Turn it sideways</button>
-      <button type="button" data-try="full">Go full screen</button>
-      <button type="button" data-try="dark">Darken the real phone</button>
-    </div>
-  </div></div>
 </header>
 
 <main>
-<section class="features" id="features"><div class="in">
-  <h2>Leave your phone where it is</h2>
-  <p class="intro">Calls, photos, messages and apps come to your PC. Pick anything below and the demo shows it.</p>
-  <div class="big">
-    <article>
-      <button type="button" class="pic pic-call" data-show="call" aria-label="Show it in the demo: Answer calls"><span class="m-bar"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg><span><b>Maya</b><small>Talking here · 0:42</small></span><i><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/></svg></i><i><svg viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2.500"/><path d="M11 18h2"/></svg></i><i class="red"><svg viewBox="0 0 24 24" class="solid"><path d="M6.600 10.800a15 15 0 0 0 6.600 6.600l2.200-2.200a1 1 0 0 1 1-.25 11.400 11.400 0 0 0 3.600.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.500a1 1 0 0 1 1 1 11.400 11.400 0 0 0 .6 3.600 1 1 0 0 1-.25 1z"/></svg></i></span><span class="m-phone"><span class="face">M</span><b>Maya</b></span></button>
-      <h3>Answer calls <em>New</em></h3>
-      <p>When the phone rings, click the green button and talk through your PC. Mute, hang up, or hand the call back to the phone. Talking needs Android 13 or later and a phone that allows it.</p>
-      <button type="button" class="showme" data-show="call">Show me in the demo</button>
-    </article>
-    <article>
-      <button type="button" class="pic pic-get" data-show="get" aria-label="Show it in the demo: Get your photos and files"><span class="m-files"><div class="f on"><span data-art="0"></span><b>harbour.jpg</b><small>Today 17:20 · 2.1 MB</small><i></i></div><div class="f"><span data-art="1"></span><b>night-walk.jpg</b><small>Today 16:43 · 2.4 MB</small><i></i></div><div class="f on"><span data-art="4"></span><b>island.jpg</b><small>Today 15:06 · 3.3 MB</small><i></i></div><strong>Save to this PC</strong></span></button>
-      <h3>Get your photos and files <em>New</em></h3>
-      <p>The newest come first, or browse any folder. Click the ones you want, and they land in your Downloads.</p>
-      <button type="button" class="showme" data-show="get">Show me in the demo</button>
-    </article>
-    <article>
-      <button type="button" class="pic pic-notice" data-show="notice" aria-label="Show it in the demo: See notifications"><span class="m-pc"><span class="m-line w1"></span><span class="m-line w2"></span><span class="m-line w3"></span><span class="m-toast"><span class="ic"><svg viewBox="0 0 24 24"><path d="M5 4h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-5 4v-4H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z"/></svg></span><b>Maya</b><small>Can you bring the lake photo?</small></span></span></button>
-      <h3>See notifications <em>New</em></h3>
-      <p>New messages and alerts appear in the corner of your screen. Click one to open its app in Kagami.</p>
-      <button type="button" class="showme" data-show="notice">Show me in the demo</button>
-    </article>
+<section class="demo" id="demo"><div class="in">
+  <div class="tell">
+    <h2>See it in action</h2>
+    <div class="scenes">
+      <div class="scene"><button type="button" data-scene="call" aria-expanded="false" aria-controls="about-call">Answer calls</button><div class="about" id="about-call"><p>Click the green button and talk through your PC. Mute, hang up, or move the call back to the phone. Needs Android 13 and a phone that allows it.</p></div></div>
+      <div class="scene"><button type="button" data-scene="notice" aria-expanded="false" aria-controls="about-notice">See notifications</button><div class="about" id="about-notice"><p>New messages appear in the corner of your screen. Click one to open its app.</p></div></div>
+      <div class="scene"><button type="button" data-scene="get" aria-expanded="false" aria-controls="about-get">Get your files</button><div class="about" id="about-get"><p>Pick photos and files from the phone. They land in your Downloads.</p></div></div>
+      <div class="scene"><button type="button" data-scene="type" aria-expanded="false" aria-controls="about-type">Type with your keyboard</button><div class="about" id="about-type"><p>Write messages at full speed, and copy and paste between both.</p></div></div>
+    </div>
+    <p class="note">Or click the phone and try it yourself. It's a demo, so nothing here reaches your real phone.</p>
   </div>
-  <ul class="more">
-    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg><div><h3>Go full screen</h3><p>Nothing but your phone's picture, on the whole monitor. Made for videos, games and presenting.</p><button type="button" class="showme" data-show="full">Show me</button></div></li>
-    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 21 12 4 4l3 8zM7 12h14"/></svg><div><h3>Send anything to the phone</h3><p>Drop in files or whole folders, or paste a screenshot. An .apk is installed.</p><button type="button" class="showme" data-show="drop">Show me</button></div></li>
-    <li><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.500" y="6" width="19" height="12" rx="2.500"/><path d="M6.500 10h.01M10 10h.01M14 10h.01M17.500 10h.01M8 14h8"/></svg><div><h3>Type with a real keyboard</h3><p>Write messages at full speed, and copy and paste between PC and phone.</p><button type="button" class="showme" data-show="reply">Show me</button></div></li>
-    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 1 5 7.400M20 21v-5h-5"/><circle cx="12" cy="12" r="1.200"/></svg><div><h3>Turn it sideways</h3><p>One click, even if auto-rotate is off on the phone.</p><button type="button" class="showme" data-show="turn">Show me</button></div></li>
-    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.500v5h3.500L12 19V5L7.500 9.500zM15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/></svg><div><h3>Hear its sound</h3><p>Music, videos and games play through your PC's speakers. Needs Android 11 or later.</p><button type="button" class="showme" data-show="play">Show me</button></div></li>
-    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500z"/></svg><div><h3>Keep the phone's screen dark</h3><p>It keeps working while its own screen is off, so nobody reads along.</p><button type="button" class="showme" data-show="dark">Show me</button></div></li>
+  <div class="stage" id="stage" role="group" aria-label="Interactive demo of a phone in a window">
+    <div class="win" id="win" tabindex="-1">
+      <div class="bar">
+        <span class="row main">
+          <button type="button" data-do="close" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button><button type="button" data-do="full" aria-label="Full screen"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg></button>
+          <b>My phone</b>
+          <button type="button" data-do="back" aria-label="Back"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button><button type="button" data-do="home" aria-label="Home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 11 8-7 8 7v9h-5v-6H9v6H4z"/></svg></button><button type="button" data-do="menu" aria-label="Menu" aria-expanded="false"><svg viewBox="0 0 24 24" class="solid" aria-hidden="true"><circle cx="5" cy="12" r="1.800"/><circle cx="12" cy="12" r="1.800"/><circle cx="19" cy="12" r="1.800"/></svg></button>
+        </span>
+        <span class="row calling" hidden>
+          <span class="who"><b>Maya</b><small></small></span>
+          <button type="button" class="green" data-do="answer" aria-label="Answer on this PC"><svg viewBox="0 0 24 24" class="solid" aria-hidden="true"><path d="M6.600 10.800a15 15 0 0 0 6.600 6.600l2.200-2.200a1 1 0 0 1 1-.25 11.400 11.400 0 0 0 3.600.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.500a1 1 0 0 1 1 1 11.400 11.400 0 0 0 .6 3.600 1 1 0 0 1-.25 1z"/></svg></button><button type="button" class="green talk" data-do="answer">Talk here</button><button type="button" data-do="mute" aria-label="Mute the microphone" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.500 11.500a6.500 6.500 0 0 0 13 0M12 18v3"/></svg></button><button type="button" data-do="hand" aria-label="Talk on the phone instead"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.500"/><path d="M11 18h2"/></svg></button><button type="button" class="red" data-do="hangup" aria-label="Hang up"><svg viewBox="0 0 24 24" class="solid" aria-hidden="true"><path d="M6.600 10.800a15 15 0 0 0 6.600 6.600l2.200-2.200a1 1 0 0 1 1-.25 11.400 11.400 0 0 0 3.600.6 1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.500a1 1 0 0 1 1 1 11.400 11.400 0 0 0 .6 3.600 1 1 0 0 1-.25 1z"/></svg></button>
+        </span>
+        <span class="said" role="status"></span>
+      </div>
+      <div class="menu" id="menu" hidden>
+        <button type="button" data-do="full">Full screen</button>
+        <button type="button" data-do="get">Get files from the phone</button>
+        <button type="button" class="switch" data-do="audio" aria-pressed="true">Phone sound on this PC</button>
+        <button type="button" class="switch" data-do="notices" aria-pressed="true">Notifications on this PC</button>
+      </div>
+      <div class="frame"><div class="glass"><div class="scr" id="scr"></div></div></div>
+    </div>
+    <button class="reopen" id="reopen" type="button" hidden><img src="/icon.svg" width="56" height="56" alt="">Open Kagami</button>
+    <button class="toast" id="toast" type="button" hidden><span class="ic"><svg viewBox="0 0 24 24" class="solid" aria-hidden="true"><path d="M5 4h14a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-5 4v-4H5a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3z"/></svg></span><b>Maya</b><span>Can you bring the photos?</span></button>
+    <svg class="cursor" id="cursor" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M4 2v18l5-4.600 3.200 7 3.600-1.600-3.200-6.800H20z"/></svg>
+  </div>
+</div></section>
+
+<section class="also"><div class="in">
+  <h2>It does the small things too</h2>
+  <ul>
+    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-7 7M10 20H4v-6M4 20l7-7"/></svg><h3>Full screen</h3><p>Only your phone's picture, on the whole monitor.</p></li>
+    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20 21 12 4 4l3 8zM7 12h14"/></svg><h3>Send files over</h3><p>Drop them on the window. An .apk is installed.</p></li>
+    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 1 5 7.400M20 21v-5h-5"/><circle cx="12" cy="12" r="1.200"/></svg><h3>Turn it sideways</h3><p>One click, even if auto-rotate is off.</p></li>
+    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.500v5h3.500L12 19V5L7.500 9.500zM15.500 9a4 4 0 0 1 0 6M18 6.500a8 8 0 0 1 0 11"/></svg><h3>Hear its sound</h3><p>Music and videos play on the PC's speakers.</p></li>
+    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.500A8.500 8.500 0 1 1 9.500 4a7 7 0 0 0 10.500 10.500z"/></svg><h3>Keep it dark</h3><p>The phone's own screen can stay off.</p></li>
+    <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.500a13 13 0 0 1 18 0M6 13a8.500 8.500 0 0 1 12 0M9 16.300a4.300 4.300 0 0 1 6 0M12 19.500h.01"/></svg><h3>Cable or Wi-Fi</h3><p>A cable is fastest. Wi-Fi leaves the phone on its charger.</p></li>
   </ul>
 </div></section>
 
 <section class="light"><div class="in">
-  <h2>So light you can leave it open</h2>
+  <h2>Light enough to leave open</h2>
   <dl>
-    <div><dt>0.1%</dt><dd>of the PC's processor, even while the phone's picture moves</dd></div>
-    <div><dt>55 MB</dt><dd>of memory in use, roughly</dd></div>
-    <div><dt>60</dt><dd>pictures a second at its smoothest</dd></div>
-    <div><dt>1 file</dt><dd>to download. No installer, no account, no ads</dd></div>
+    <div><dt>0.1%</dt><dd>of the processor, even while the picture moves</dd></div>
+    <div><dt>55 MB</dt><dd>of memory, roughly</dd></div>
+    <div><dt>1 file</dt><dd>no installer, no account, no ads</dd></div>
   </dl>
   <p class="note">Measured on a Ryzen 5 5600H laptop with an Android 17 phone over Wi-Fi. Memory leaves out adb, the small helper that talks to the phone.</p>
 </div></section>
 
-<section class="open" id="open"><div class="in">
-  <div>
-    <h2>Windows will warn you the first time</h2>
-    <p>Kagami is new and doesn't have a paid signing certificate yet, so Windows doesn't recognise it. Only continue if you downloaded it from this page.</p>
-    <ol>
-      <li>If your browser holds the download back, open its menu in the downloads list and choose <b>Keep</b>.</li>
-      <li>Open <b>Kagami.exe</b>, then click <b>More info</b> in the blue message.</li>
-      <li>Click <b>Run anyway</b>. There's nothing to install.</li>
-    </ol>
-  </div>
-  <svg viewBox="0 0 520 330" role="img" aria-label="Sketch of the Windows message: click More info first, then Run anyway">
-    <rect x="16" y="22" width="488" height="292" rx="14" fill="#8f1d0b"/><rect x="10" y="12" width="488" height="292" rx="14" fill="#0b4f8a"/>
-    <g fill="#fff"><text x="42" y="66" font-size="25" font-weight="700">Windows protected your PC</text><rect x="42" y="92" width="380" height="9" rx="4.500" opacity=".45"/><rect x="42" y="112" width="330" height="9" rx="4.500" opacity=".45"/><text x="42" y="160" font-size="19" font-weight="700" text-decoration="underline">More info</text><rect x="42" y="184" width="210" height="9" rx="4.500" opacity=".45"/></g>
-    <rect x="206" y="240" width="128" height="42" rx="4" fill="#fff"/><text x="270" y="267" font-size="17" font-weight="700" fill="#0b2f52" text-anchor="middle">Run anyway</text><rect x="346" y="240" width="128" height="42" rx="4" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="2"/><text x="410" y="267" font-size="17" fill="#fff" fill-opacity=".6" text-anchor="middle">Don't run</text>
-    <g fill="#ffd9cf"><circle cx="152" cy="153" r="17"/><circle cx="206" cy="240" r="17"/></g><g font-size="19" font-weight="900" fill="#8f1d0b" text-anchor="middle"><text x="152" y="160">1</text><text x="206" y="247">2</text></g>
-  </svg>
+<section class="setup" id="setup"><div class="in">
+  <h2>Set it up once</h2>
+  <p class="intro">The same three steps for every brand of phone.</p>
+  <ol>
+    <li>
+      <div class="pic blue" aria-hidden="true"><div><b>Windows protected your PC</b><u>More info</u><span class="ok">Run anyway</span></div></div>
+      <h3>1. Open Kagami</h3><p>Windows warns you the first time, because Kagami is new and has no paid certificate yet. Click <b>More info</b>, then <b>Run anyway</b>.</p>
+    </li>
+    <li>
+      <div class="pic" aria-hidden="true"><div class="rows"><span>Build number<small>Tap 7 times</small></span><span>USB debugging<i></i></span></div></div>
+      <h3>2. Prepare the phone</h3><p>In Settings, search for <b>Build number</b> and tap it seven times. Some phones call it OS version. Then search for <b>USB debugging</b> and turn it on.</p>
+    </li>
+    <li>
+      <div class="pic" aria-hidden="true"><div class="ask"><b>Allow USB debugging?</b><small>Always allow from this computer</small><span>Allow</span></div></div>
+      <h3>3. Plug it in</h3><p>Use a USB cable that carries data. On the phone, tick <b>Always allow</b> and tap <b>Allow</b>. Next time it just connects.</p>
+    </li>
+  </ol>
 </div></section>
 
 <section class="safe" id="safe"><div class="in">
-  <h2>Safe to use, and easy to check</h2>
-  <p>Kagami can only do what you allow, and you can take that back at any time.</p>
+  <h2>Private by design</h2>
   <ul>
-    <li><h3>It stays between your devices</h3><p>The picture, sound, files, notifications and calls go straight between your phone and your PC. There's no account and no server in between.</p></li>
-    <li><h3>Your phone asks first</h3><p>A PC can connect only after you tap Allow on the phone. To undo it, tap “Revoke USB debugging authorizations” in Developer options.</p></li>
+    <li><h3>It stays between your devices</h3><p>Picture, sound, files, notifications and calls go straight between phone and PC. There's no account and no server.</p></li>
+    <li><h3>Your phone asks first</h3><p>A PC connects only after you tap Allow on the phone. You can take that back in Developer options.</p></li>
+    <li><h3>The microphone waits for you</h3><p>It turns on only when you click Answer or Talk here, and off when the call ends.</p></li>
     <li><h3>Nothing to install on the phone</h3><p>Kagami adds no app to your phone and doesn't need root.</p></li>
-    <li><h3>The app doesn't track you</h3><p>No ads and no usage data. It goes online only to look for a newer version, and you can turn that off. This website counts its visits, without cookies.</p></li>
-    <li><h3>The microphone waits for you</h3><p>Kagami turns on the PC's microphone only after you click Answer or Talk here in a call, and turns it off when the call ends.</p></li>
-    <li><h3>You can check it yourself</h3><p>Anyone can <a href="https://github.com/SarthakKrishak/Kagami">read how it works</a>. It's built on Google's adb and the open-source scrcpy. Compare your download with the <a href="#sha">checksum below</a>. Kagami checks its own updates the same way.</p></li>
+    <li><h3>The app doesn't track you</h3><p>It goes online only to look for a new version, and you can turn that off. This website counts visits and downloads, without cookies.</p></li>
+    <li><h3>Anyone can check it</h3><p>The <a href="https://github.com/SarthakKrishak/Kagami">code is public</a>, built on Google's adb and the open-source scrcpy. A <a href="#sha">checksum</a> shows whether your download is genuine.</p></li>
   </ul>
-  <p class="habits"><b>Keep it that way:</b> tap Allow only for PCs you trust, use Wi-Fi only on a network you trust, like the one at home, and turn USB debugging off when you're done.</p>
-</div></section>
-
-<section class="setup" id="setup"><div class="in">
-  <div class="pick">
-    <h2>Set up your phone once</h2>
-    <p>The same three steps for any brand. Android asks for them before a PC may control a phone. After that, just plug in.</p>
-    <div class="wifi">
-      <h3>Rather use Wi-Fi?</h3>
-      <p>In Kagami, choose <b>Use Wi-Fi instead</b> and plug the phone in just this once. Kagami moves it to Wi-Fi and tells you when to unplug. Do it again if the phone restarts.</p>
-    </div>
-  </div>
-  <div>
-    <ol class="steps">
-      <li><h3>Tap “Build number” seven times</h3><p>Open the phone's Settings and search for it. Some phones call it “OS version”.</p></li>
-      <li><h3>Turn on “USB debugging”</h3><p>Search Settings for that too. It's in Developer options, which the first step unlocked.</p></li>
-      <li><h3>Plug it in</h3><p>Start Kagami and connect the phone with a USB cable that carries data. On the phone, tick “Always allow” and tap Allow.</p></li>
-    </ol>
-  </div>
-</div></section>
-
-<section class="controls" id="controls"><div class="in">
-  <h2>Everything your mouse and keyboard can do</h2>
-  <ul>
-    <li><span><kbd>Click</kbd> or <kbd>drag</kbd></span>Tap or swipe</li>
-    <li><span><kbd>Wheel</kbd></span>Scroll</li>
-    <li><span><kbd>Ctrl</kbd><kbd>wheel</kbd></span>Zoom, or pinch on a touchpad</li>
-    <li><span><kbd>Right-click</kbd> or <kbd>Esc</kbd></span>Back</li>
-    <li><span><kbd>F11</kbd></span>Full screen, Esc to leave it</li>
-    <li><span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>R</kbd></span>Turn the phone sideways or upright</li>
-    <li><span><kbd>F10</kbd></span>Menu</li>
-    <li><span><kbd>Ctrl</kbd><kbd>+</kbd> / <kbd>−</kbd></span>Window size</li>
-    <li><span><kbd>Ctrl</kbd><kbd>1</kbd></span>Home</li>
-    <li><span><kbd>Ctrl</kbd><kbd>2</kbd></span>Recent apps</li>
-    <li><span><kbd>Ctrl</kbd><kbd>3</kbd></span>Notifications</li>
-    <li><span><kbd>Ctrl</kbd><kbd>C</kbd> / <kbd>V</kbd></span>Copy and paste between PC and phone</li>
-    <li><span><kbd>Ctrl</kbd><kbd>↑</kbd> / <kbd>↓</kbd></span>Volume</li>
-    <li><span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>S</kbd></span>Screenshot, saved in Pictures</li>
-    <li><span><kbd>Drop</kbd> files or folders</span>Copy them to the phone's Downloads</li>
-    <li><span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>O</kbd></span>Choose files to send</li>
-    <li><span>Copy a picture, then <kbd>Ctrl</kbd><kbd>V</kbd></span>Send it, such as a screenshot</li>
-    <li><span><kbd>Drop</kbd> an .apk</span>Install the app</li>
-    <li><span><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>F</kbd></span>Get files from the phone</li>
-    <li><span><kbd>Green button</kbd> in the toolbar</span>Answer a call</li>
-  </ul>
+  <p class="note">Tap Allow only for PCs you trust, use Wi-Fi only on networks you trust, and turn USB debugging off when you're done.</p>
 </div></section>
 
 <section class="questions" id="questions"><div class="in">
   <h2>Questions</h2>
   <div>
-    <details open><summary>Which phones work?</summary><p>Kagami is made for Android phones of any brand, from Android 5 up. Sound needs Android 11 or later. So far it has been tested with one real phone and a simulated one on Windows 11, so expect some rough edges on others. If a phone can't send the full picture, Kagami asks it for a lighter one by itself.</p></details>
-    <details><summary>Can I talk on phone calls from my PC?</summary><p>If your phone allows it. When it rings, the toolbar shows a green button. Click it and talk with the PC's microphone and speakers. This needs Android 13 or later, and some phones keep call sound to themselves. Kagami then says so, and you talk on the phone as usual. Calls in other apps, such as WhatsApp, are answered on the phone's picture, and their sound may stay on the phone. Calling is new: so far a normal call has worked on the one real phone tested, with Android 17.</p></details>
-    <details><summary>How do I get photos and files from the phone?</summary><p>Choose “Get files from the phone” in the menu or press Ctrl + Shift + F. The newest photos and files come first, and you can also browse folders. Click the ones you want, then “Save to this PC”. They land in your PC's Downloads.</p></details>
-    <details><summary>Can the PC show my phone's notifications?</summary><p>Yes. While Kagami is connected but not in front, new notifications appear in the corner of the PC's screen. Click one to open its app in Kagami. “Notifications on this PC” in the menu turns them off.</p></details>
-    <details><summary>Can I show only the phone's screen?</summary><p>Yes. Press F11 or click the arrows in the toolbar. The phone's picture then fills your monitor with nothing around it, which suits videos, games and presenting. Move the mouse to the top edge for the toolbar, and press Esc to leave.</p></details>
-    <details><summary>How do I turn the phone sideways?</summary><p>Choose Rotate in the menu or press Ctrl + Shift + R. It works even if auto-rotate is off, and your phone's own setting comes back when you turn it upright again or close Kagami. Some screens, such as many home screens, always stay upright.</p></details>
-    <details><summary>I can see the screen but can't tap anything. Why?</summary><p>Some phones have a second switch in Developer options called “USB debugging (Security settings)”. Turn it on and restart the phone.</p></details>
-    <details><summary>Windows asks about “adb”. What is it?</summary><p>adb is Google's own tool for connecting Android phones to a PC, and Kagami uses it. Windows asks only if you connect by QR code, because adb then looks for your phone on the network. Choose Allow.</p></details>
-    <details><summary>Can I connect without any cable?</summary><p>Yes, on Android 11 or later. Choose “Use Wi-Fi instead”, then “I have no cable”. On the phone, open Developer options › Wireless debugging › Pair device with QR code. If your phone doesn't have Wireless debugging, use a cable once.</p></details>
-    <details><summary>How do I send something to the phone?</summary><p>Drop files on the window, click the paper plane in the toolbar, or copy files or a picture and press Ctrl + V. They land in the phone's Downloads, and nothing already there is overwritten. The menu can also open a copied web link on the phone.</p></details>
-    <details><summary>It feels slow over Wi-Fi. What helps?</summary><p>A cable is fastest. On Wi-Fi, use the 5 GHz band and stay near the router. You can also set Picture to “Light” in the menu.</p></details>
-    <details><summary>Can it control an iPhone?</summary><p>No. Apple doesn't let other computers control an iPhone.</p></details>
-    <details><summary>Does anything leave my PC?</summary><p>Nothing about you or your phone. The picture, sound, files, notifications and calls go directly between your phone and your PC. Kagami only asks this website for the newest version number, and you can turn that off in its menu. The website itself counts visits and downloads with Vercel Web Analytics, which uses no cookies.</p></details>
+    <details><summary>Which phones work?</summary><p>Android phones of any brand, from Android 5 up. Sound needs Android 11. So far Kagami has been tested with one real phone and a simulated one on Windows 11, so expect some rough edges on others.</p></details>
+    <details><summary>Can I really talk on calls from the PC?</summary><p>If your phone allows it. It needs Android 13 or later, and some phones keep call sound to themselves. Kagami then says so, and you talk on the phone as usual. Calls in other apps, such as WhatsApp, are answered on the phone's picture, and their sound may stay on the phone. Calling is new: so far a normal call has worked on the one real phone tested, with Android 17.</p></details>
+    <details><summary>How do I use it over Wi-Fi?</summary><p>Choose “Use Wi-Fi instead” in Kagami and plug the phone in once. Kagami says when to unplug. Do it again if the phone restarts. Without any cable, choose “I have no cable” and scan the code from Developer options › Wireless debugging. That needs Android 11 or later. If Windows asks about “adb”, choose Allow: it is Google's tool for connecting Android phones.</p></details>
+    <details><summary>I see the screen but can't tap anything. Why?</summary><p>Some phones have a second switch in Developer options called “USB debugging (Security settings)”. Turn it on and restart the phone.</p></details>
+    <details><summary>It feels slow over Wi-Fi. What helps?</summary><p>Use the 5 GHz band and stay near the router, or set Picture to “Light” in the menu. A cable is always fastest.</p></details>
     <details><summary>Why is one app just black?</summary><p>Banking and video apps can block screen sharing. Android enforces that, not Kagami.</p></details>
-    <details><summary>Should I leave USB debugging on?</summary><p>Turn it off when you're done. It lets any computer you approve control the phone, so never tap Allow for one you don't trust.</p></details>
-    <details><summary>How do I get updates?</summary><p>When a new version is out, Kagami shows a message. Click “Update now” and it downloads, checks and restarts itself. Your settings stay as they are.</p></details>
-    <details><summary>How do I remove Kagami?</summary><p>Delete Kagami.exe, then the Kagami folders in <code>%LOCALAPPDATA%</code> and <code>%APPDATA%</code>.</p></details>
+    <details><summary>Does it work with an iPhone?</summary><p>No. Apple doesn't let other computers control an iPhone.</p></details>
+    <details><summary>How do I get updates?</summary><p>Kagami tells you when a new version is out. Click “Update now” and it does the rest. You can turn this off in the menu.</p></details>
+    <details><summary>How do I remove it?</summary><p>Delete Kagami.exe, then the Kagami folders in <code>%LOCALAPPDATA%</code> and <code>%APPDATA%</code>. Turn USB debugging off on the phone too.</p></details>
+    <details><summary>What are the shortcuts?</summary><dl><div><dt>Click or drag</dt><dd>Tap or swipe</dd></div><div><dt>Right-click or Esc</dt><dd>Back</dd></div><div><dt>Wheel</dt><dd>Scroll</dd></div><div><dt>Ctrl + wheel</dt><dd>Zoom</dd></div><div><dt>F11</dt><dd>Full screen</dd></div><div><dt>F10</dt><dd>Menu</dd></div><div><dt>Ctrl + 1</dt><dd>Home</dd></div><div><dt>Ctrl + 2</dt><dd>Recent apps</dd></div><div><dt>Ctrl + 3</dt><dd>Notifications</dd></div><div><dt>Ctrl + C, Ctrl + V</dt><dd>Copy and paste between PC and phone</dd></div><div><dt>Ctrl + ↑ or ↓</dt><dd>Volume</dd></div><div><dt>Ctrl + plus or minus</dt><dd>Window size</dd></div><div><dt>Ctrl + Shift + R</dt><dd>Turn sideways or upright</dd></div><div><dt>Ctrl + Shift + F</dt><dd>Get files from the phone</dd></div><div><dt>Ctrl + Shift + O</dt><dd>Send files to the phone</dd></div><div><dt>Ctrl + Shift + S</dt><dd>Screenshot, saved in Pictures</dd></div></dl></details>
   </div>
 </div></section>
 </main>
 
 <footer>
-  <div class="in end">
-    <img src="/icon.svg" width="112" height="112" alt="">
-    <div><h2>Put your phone on your PC</h2><p><i lang="ja">鏡</i> <em>Kagami</em> is Japanese for mirror.</p></div>
-    <a class="get" href="/Kagami.exe" download>Download for Windows</a>
-  </div>
+  <div class="in end"><h2>Put your phone on your PC</h2><a class="get dark" href="/Kagami.exe" download><svg viewBox="0 0 24 24" class="solid" aria-hidden="true"><path d="M3 5.100 10.500 4v7.300H3zM11.700 3.850 21 2.500v8.800h-9.300zM3 12.600h7.500v7.300L3 18.850zM11.700 12.600H21v8.900l-9.300-1.350z"/></svg>Download for Windows</a></div>
   <div class="in legal">
-    <p>To check your download, run <code>Get-FileHash Kagami.exe</code> in PowerShell and compare the SHA-256:<br><code id="sha">1a8c9470b4773c3150a81d6de3297f19ae34bec3941e7f23b6af6e979c604c75</code></p>
-    <p><a href="https://github.com/SarthakKrishak/Kagami">Source code</a> · Includes scrcpy-server by Genymobile and Android Debug Bridge by Google, both under the <a href="/licenses.txt">Apache License 2.0</a>. Kagami is not affiliated with either. Android is a trademark of Google LLC. Other names belong to their owners.</p>
+    <p>Kagami is Japanese for mirror. <a href="https://github.com/SarthakKrishak/Kagami">Source code</a>. Includes scrcpy-server by Genymobile and Android Debug Bridge by Google, both under the <a href="/licenses.txt">Apache License 2.0</a>. Not affiliated with either. Android is a trademark of Google LLC.</p>
+    <p>SHA-256 of the download, to compare with <code>Get-FileHash Kagami.exe</code> in PowerShell:<br><code id="sha">1a8c9470b4773c3150a81d6de3297f19ae34bec3941e7f23b6af6e979c604c75</code></p>
   </div>
 </footer>
 <script src="/demo.js"></script>
