@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::*;
@@ -30,7 +30,6 @@ pub struct Player {
     queue: Mutex<Queue>,
     wake: Condvar,
     stop: AtomicBool,
-    pub muted: AtomicBool,
 }
 
 impl Player {
@@ -68,6 +67,7 @@ impl Player {
             let mut task = 0;
             let _ = AvSetMmThreadCharacteristicsW(w!("Audio"), &mut task);
         }
+        let (mut failed, mut told) = (0, String::new());
         while !self.stop.load(Ordering::Relaxed) {
             // Sleep until there is something to hear, without an open audio device.
             {
@@ -81,10 +81,17 @@ impl Player {
             if self.stop.load(Ordering::Relaxed) {
                 break;
             }
-            // An error here usually means the output device changed: open the new default one.
+            // An error here usually means the output device went away: open the new default one. A PC may also
+            // have none at all, so the attempts become rarer.
+            let begin = Instant::now();
             if let Err(e) = self.play() {
-                crate::log!("audio: {e}");
-                std::thread::sleep(Duration::from_millis(500));
+                failed = if begin.elapsed().as_secs() > 5 { 1 } else { (failed + 1).min(10) };
+                let text = e.to_string();
+                if text != told {
+                    crate::log!("audio: {text}");
+                    told = text;
+                }
+                std::thread::sleep(Duration::from_millis(500) * failed);
             }
         }
         unsafe { CoUninitialize() };
@@ -93,7 +100,9 @@ impl Player {
     fn play(&self) -> Result<()> {
         unsafe {
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let client: IAudioClient = devices.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+            let device = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let opened = id(&device)?;
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
             let format = WAVEFORMATEX {
                 wFormatTag: WAVE_FORMAT_PCM as u16,
                 nChannels: 2,
@@ -120,11 +129,21 @@ impl Player {
             client.Start()?;
 
             let mut mixer = Resampler::default();
+            let mut checked = Instant::now();
             while !self.stop.load(Ordering::Relaxed) {
+                // Someone may choose other speakers or connect headphones while the first ones keep working.
+                if checked.elapsed().as_secs() >= 1 {
+                    checked = Instant::now();
+                    let now = devices.GetDefaultAudioEndpoint(eRender, eConsole).and_then(|d| id(&d));
+                    if now.is_ok_and(|now| now != opened) {
+                        crate::log!("audio: moving to the PC's new output device");
+                        break;
+                    }
+                }
                 if WaitForSingleObject(event.0, 2000) != WAIT_OBJECT_0 {
                     break; // device went away
                 }
-                let room = capacity - client.GetCurrentPadding()?;
+                let room = capacity.saturating_sub(client.GetCurrentPadding()?);
                 if room == 0 {
                     continue;
                 }
@@ -134,8 +153,7 @@ impl Player {
                     mixer.fill(&mut q.frames, out);
                     q.silent_run >= SILENCE_LIMIT
                 };
-                let silent = self.muted.load(Ordering::Relaxed);
-                render.ReleaseBuffer(room, if silent { AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 } else { 0 })?;
+                render.ReleaseBuffer(room, 0)?;
                 if done {
                     break;
                 }
@@ -143,6 +161,14 @@ impl Player {
             client.Stop()
         }
     }
+}
+
+/// Tells one output device from another.
+unsafe fn id(device: &IMMDevice) -> Result<String> {
+    let id = device.GetId()?;
+    let text = id.to_string().unwrap_or_default();
+    CoTaskMemFree(Some(id.0 as _));
+    Ok(text)
 }
 
 struct Event(HANDLE);

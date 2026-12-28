@@ -86,7 +86,7 @@ impl Layout {
         let px = |dip: f32| (dip * scale).round() as i32;
         let (vw, vh) = (video.0.max(1) as f32, video.1.max(1) as f32);
         let k = long as f32 / vw.max(vh);
-        let (w, h) = ((vw * k).round() as i32, (vh * k).round() as i32);
+        let (w, h) = (((vw * k).round() as i32).max(1), ((vh * k).round() as i32).max(1));
         let (bezel, top) = (px(BEZEL), px(BAR) + px(GAP));
         let body = Rect { x: 0, y: top, w: w + 2 * bezel, h: h + 2 * bezel };
         Layout {
@@ -109,7 +109,7 @@ impl Layout {
         let (vw, vh) = (video.0.max(1) as f32, video.1.max(1) as f32);
         let room = if card { win.1.min(px(860.0)) } else { win.1 };
         let k = (win.0 as f32 / vw).min(room as f32 / vh);
-        let (w, h) = (((vw * k).round() as i32).min(win.0), ((vh * k).round() as i32).min(win.1));
+        let (w, h) = (((vw * k).round() as i32).clamp(1, win.0), ((vh * k).round() as i32).clamp(1, win.1));
         let screen = Rect { x: (win.0 - w) / 2, y: (win.1 - h) / 2, w, h };
         let bar = px(FULL_BAR).min(win.0);
         Layout {
@@ -131,7 +131,7 @@ impl Layout {
         let (vw, vh) = (video.0.max(1) as f32, video.1.max(1) as f32);
         let room_w = work.0 as f32 - (2.0 * BEZEL + SIDE) * scale - 2.0;
         let room_h = work.1 as f32 - (2.0 * BEZEL + BAR + GAP) * scale - 2.0;
-        ((room_w / vw).min(room_h / vh) * vw.max(vh)) as i32
+        (((room_w / vw).min(room_h / vh) * vw.max(vh)) as i32).max(1)
     }
 
     /// Toolbar buttons on the left and on the right that fit beside a few letters of the phone's name.

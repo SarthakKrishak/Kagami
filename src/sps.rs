@@ -32,8 +32,8 @@ impl Bits<'_> {
         }
         Some((1u32 << zeros) - 1 + self.bits(zeros)?)
     }
-    fn se(&mut self) -> Option<i32> {
-        let k = self.ue()? as i32;
+    fn se(&mut self) -> Option<i64> {
+        let k = self.ue()? as i64;
         Some(if k % 2 == 0 { -(k / 2) } else { (k + 1) / 2 })
     }
 }
@@ -71,7 +71,7 @@ pub fn color_info(config: &[u8]) -> Option<ColorInfo> {
         if r.bit()? == 1 {
             for i in 0..if chroma != 3 { 8 } else { 12 } {
                 if r.bit()? == 1 {
-                    let (mut last, mut next) = (8i32, 8i32);
+                    let (mut last, mut next) = (8i64, 8i64);
                     for _ in 0..if i < 6 { 16 } else { 64 } {
                         if next != 0 {
                             next = (last + r.se()? + 256) % 256;

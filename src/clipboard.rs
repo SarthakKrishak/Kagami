@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 use windows::core::{w, Result};
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{HBITMAP, HPALETTE};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream};
@@ -43,11 +43,30 @@ pub fn sequence() -> u32 {
 }
 
 /// Password managers mark what they copy, asking other programs not to pick it up on their own.
-pub fn is_private() -> bool {
+pub fn is_private(hwnd: HWND) -> bool {
+    let has = |format| unsafe { IsClipboardFormatAvailable(format) }.is_ok();
     unsafe {
-        let id = RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing"));
-        IsClipboardFormatAvailable(id).is_ok()
+        if [w!("ExcludeClipboardContentFromMonitorProcessing"), w!("Clipboard Viewer Ignore")]
+            .into_iter()
+            .any(|name| has(RegisterClipboardFormatW(name)))
+        {
+            return true;
+        }
+        // These two hold a number: 0 means "keep this on this PC".
+        [w!("CanUploadToCloudClipboard"), w!("CanIncludeInClipboardHistory")].into_iter().any(|name| {
+            let id = RegisterClipboardFormatW(name);
+            has(id) && number(hwnd, id) == Some(0)
+        })
     }
+}
+
+unsafe fn number(hwnd: HWND, format: u32) -> Option<u32> {
+    let _open = Open::new(hwnd)?;
+    let mem = HGLOBAL(GetClipboardData(format).ok()?.0);
+    let p = GlobalLock(mem) as *const u32;
+    let n = (!p.is_null() && GlobalSize(mem) >= 4).then(|| p.read_unaligned());
+    let _ = GlobalUnlock(mem);
+    n
 }
 
 pub fn get(hwnd: HWND) -> Option<String> {
@@ -73,13 +92,16 @@ pub fn set(hwnd: HWND, text: &str) -> bool {
         let Some(_open) = Open::new(hwnd) else { return false };
         let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2) else { return false };
         let p = GlobalLock(mem) as *mut u16;
-        if p.is_null() {
-            return false;
+        let done = !p.is_null() && {
+            std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+            let _ = GlobalUnlock(mem);
+            let _ = EmptyClipboard();
+            SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_ok()
+        };
+        if !done {
+            let _ = GlobalFree(Some(mem)); // otherwise it belongs to Windows now
         }
-        std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
-        let _ = GlobalUnlock(mem);
-        let _ = EmptyClipboard();
-        SetClipboardData(CF_UNICODETEXT, Some(HANDLE(mem.0))).is_ok()
+        done
     }
 }
 

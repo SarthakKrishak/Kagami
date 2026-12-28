@@ -142,7 +142,7 @@ impl Decoder {
                     }
                     Err(e) => return Err(e),
                 }
-                let Some(sample) = sample else { continue };
+                let Some(sample) = sample else { return Ok(()) };
                 let pts_us = sample.GetSampleTime().unwrap_or(0) / 10;
                 let buffer = sample.GetBufferByIndex(0)?;
                 if let Ok(gpu) = buffer.cast::<IMFDXGIBuffer>() {

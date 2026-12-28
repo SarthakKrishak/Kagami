@@ -2,7 +2,7 @@
 //! port, behaves like scrcpy-server 5.2, streams real H.264, and logs all input it receives.
 //!
 //!   cargo run --example mock_phone -- <port> <log file> [still|moving] [unauthorized] [unplugged] [clip] [notaps] [slow]
-//!       [noencoder] [nopicture] [garbage] [upright]
+//!       [noencoder] [nopicture] [silent] [garbage] [unreadable] [upright]
 //!
 //! Then start Kagami with ANDROID_ADB_SERVER_PORT=<port>.
 
@@ -46,8 +46,12 @@ struct Phone {
     noencoder: AtomicBool,
     /// Send no picture unless less is asked of the encoder.
     nopicture: AtomicBool,
+    /// Accept the connection, then say nothing at all, unless less is asked of the encoder.
+    silent: AtomicBool,
     /// Send one picture no decoder understands, the first time.
     garbage: AtomicBool,
+    /// Send only such pictures.
+    unreadable: AtomicBool,
     /// Show an app that doesn't turn.
     upright: AtomicBool,
     /// Switched to Wi-Fi with "tcpip:5555"; then also listed under its network address once connected.
@@ -192,9 +196,13 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
                 }
             }
         }
-        "exec:screencap -p" => s.write_all(b"\x89PNG\r\n\x1a\nmock"),
+        "exec:screencap -p 2>/dev/null" => s.write_all(b"\x89PNG\r\n\x1a\nmock"),
         r if r.starts_with("shell:pm install") => s.write_all(b"Success\n"),
-        r if r.starts_with("shell:ip ") => s.write_all(b"    inet 192.0.2.7/24 brd 192.0.2.255 scope global wlan0\n"),
+        r if r.starts_with("shell:ip ") => s.write_all(
+            b"1: lo: <LOOPBACK,UP> mtu 65536\r\n    inet 127.0.0.1/8 scope host lo\r\n\
+              14: rmnet_data0@rmnet_ipa0: <UP> mtu 1500\r\n    inet 10.1.2.3/30 scope global rmnet_data0\r\n\
+              30: wlan0: <BROADCAST,UP> mtu 1500\r\n    inet 192.0.2.7/24 brd 192.0.2.255 scope global wlan0\r\n",
+        ),
         "tcpip:5555" => {
             p.tcpip.store(true, Relaxed);
             s.write_all(b"restarting in TCP mode port: 5555\n")
@@ -275,7 +283,15 @@ fn controls(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
                 let n = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().unwrap());
                 p.log(format!("KEY action={} code={} repeat={} meta={:#x}", b[0], n(1), n(5), n(9)));
             }
-            1 => p.log(format!("TEXT {}", text(&mut s)?)),
+            1 => {
+                let t = text(&mut s)?;
+                p.log(format!("TEXT {t}"));
+                // Like the real one, which also prints things that aren't text.
+                if let (Some(c), Some(to)) = (t.chars().find(|c| *c == '£'), p.console.lock().unwrap().as_mut()) {
+                    to.write_all(b"\xff\xfe not text\r\n")?;
+                    to.write_all(format!("[server] WARN: Could not inject char u+{:04x}\r\n", c as u32).as_bytes())?;
+                }
+            }
             2 => {
                 let b = take::<31>(&mut s)?;
                 let id = i64::from_be_bytes(b[1..9].try_into().unwrap());
@@ -305,7 +321,9 @@ fn controls(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
             9 => {
                 let b = take::<9>(&mut s)?;
                 let t = text(&mut s)?;
-                p.log(format!("SET-CLIPBOARD paste={} length={}", b[8], t.chars().count()));
+                // What isn't pasted may be the real clipboard, which has no place in a log.
+                let shown = if b[8] == 1 { format!(" {t}") } else { String::new() };
+                p.log(format!("SET-CLIPBOARD paste={} length={}{shown}", b[8], t.chars().count()));
             }
             10 => p.log(format!("DISPLAY-POWER {}", take::<1>(&mut s)?[0])),
             11 => {
@@ -329,12 +347,16 @@ fn controls(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
 }
 
 fn video(p: Arc<Phone>, mut s: TcpStream, opts: HashMap<String, String>) -> io::Result<()> {
+    let number = |k: &str, d: u32| opts.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
+    let max = number("max_size", 2424);
+    if p.silent.load(Relaxed) && max > 1024 {
+        let _ = s.read(&mut [0; 1]);
+        return Ok(());
+    }
     let mut name = [0u8; 64];
     name[..9].copy_from_slice(b"Pixel 10a");
     s.write_all(&name)?;
     s.write_all(b"h264")?;
-    let number = |k: &str, d: u32| opts.get(k).and_then(|v| v.parse().ok()).unwrap_or(d);
-    let max = number("max_size", 2424);
     if p.nopicture.load(Relaxed) && max > 1024 {
         let _ = s.read(&mut [0; 1]);
         return Ok(());
@@ -360,7 +382,8 @@ fn video(p: Arc<Phone>, mut s: TcpStream, opts: HashMap<String, String>) -> io::
                 for (config, key, data) in encode(&encoder, &frame, n).map_err(io::Error::other)? {
                     let flags = if config { 1u64 << 62 } else { (n * 16_667) | if key { 1 << 61 } else { 0 } };
                     let mut b = flags.to_be_bytes().to_vec();
-                    let data = if !config && p.garbage.swap(false, Relaxed) { vec![0xff; 4000] } else { data };
+                    let bad = !config && (p.unreadable.load(Relaxed) || p.garbage.swap(false, Relaxed));
+                    let data = if bad { vec![0xff; 4000] } else { data };
                     b.extend((data.len() as u32).to_be_bytes());
                     b.extend(data);
                     s.write_all(&b)?;
@@ -513,7 +536,9 @@ fn main() {
     p.slow.store(args.iter().any(|a| a == "slow"), Relaxed);
     p.noencoder.store(args.iter().any(|a| a == "noencoder"), Relaxed);
     p.nopicture.store(args.iter().any(|a| a == "nopicture"), Relaxed);
+    p.silent.store(args.iter().any(|a| a == "silent"), Relaxed);
     p.garbage.store(args.iter().any(|a| a == "garbage"), Relaxed);
+    p.unreadable.store(args.iter().any(|a| a == "unreadable"), Relaxed);
     p.upright.store(args.iter().any(|a| a == "upright"), Relaxed);
     p.notaps.store(args.iter().any(|a| a == "notaps"), Relaxed);
     p.moving.store(!args.iter().any(|a| a == "still"), Relaxed);

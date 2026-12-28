@@ -106,6 +106,8 @@ pub fn ensure_server() -> io::Result<bool> {
         .arg("start-server")
         .env("ADB_MDNS", if SEARCH_NETWORK.load(Ordering::Relaxed) { "1" } else { "0" })
         .env("ADB_BURST_MODE", if BURST.load(Ordering::Relaxed) { "1" } else { "0" })
+        // adb keeps running, and would keep the folder it was started in from being moved or deleted.
+        .current_dir(&dir)
         .creation_flags(CREATE_NO_WINDOW)
         .status()?;
     connect().map_err(|e| err(format!("adb did not start ({status}): {e}")))?;
@@ -133,6 +135,9 @@ fn read_block(s: &mut impl Read) -> io::Result<String> {
 }
 
 fn request(s: &mut (impl Read + Write), req: &str) -> io::Result<()> {
+    if req.len() > 0xffff {
+        return Err(err("too long for adb")); // its length has four digits
+    }
     s.write_all(&frame(req))?;
     let mut status = [0u8; 4];
     s.read_exact(&mut status)?;
@@ -168,10 +173,12 @@ pub fn shell(serial: &str, cmd: &str) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// Like `shell`, but binary-safe.
+/// Like `shell`, but binary-safe, and for commands that answer quickly.
 pub fn exec(serial: &str, cmd: &str) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    open(serial, &format!("exec:{cmd}"))?.read_to_end(&mut out)?;
+    let mut s = open(serial, &format!("exec:{cmd}"))?;
+    s.set_read_timeout(Some(Duration::from_secs(20)))?;
+    s.read_to_end(&mut out)?;
     Ok(out)
 }
 
@@ -234,6 +241,9 @@ pub fn push(
 ) -> io::Result<()> {
     let mut pace = if gentle { Pace::new(serial) } else { None };
     let mut s = open(serial, "sync:")?;
+    // A phone that stopped answering must not hold up whatever is to be sent after this.
+    s.set_write_timeout(Some(Duration::from_secs(60)))?;
+    s.set_read_timeout(Some(Duration::from_secs(120)))?;
     let target = format!("{remote},{}", 0o100644);
     packet(&mut s, b"SEND", target.len() as u32, target.as_bytes())?;
     let mut buf = vec![0u8; 64 * 1024];
@@ -366,5 +376,8 @@ mod tests {
     #[test]
     fn request_framing() {
         assert_eq!(frame("host:version"), b"000chost:version");
+        let mut s = std::io::Cursor::new(Vec::new());
+        assert!(request(&mut s, &"x".repeat(0x10000)).is_err());
+        assert!(s.get_ref().is_empty(), "nothing half-sent");
     }
 }

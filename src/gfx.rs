@@ -127,7 +127,6 @@ pub struct Gfx {
     laid_out_for: (u32, u32),
     color: ColorInfo,
     pub paused: bool,
-    pub frames: u64,
 }
 
 // Every use goes through a Mutex, the D3D device has multithread protection switched on, and
@@ -269,7 +268,6 @@ impl Gfx {
                 laid_out_for: (0, 0),
                 color: ColorInfo { bt709: true, full_range: false },
                 paused: false,
-                frames: 0,
             })
         }
     }
@@ -472,7 +470,7 @@ impl Gfx {
 
     /// Shows a frame decoded on the CPU, for PCs without a usable hardware decoder.
     pub fn frame_from_memory(&mut self, nv12: &[u8], w: u32, h: u32, stride: u32) -> Result<()> {
-        if (nv12.len() as u64) < stride as u64 * h as u64 * 3 / 2 {
+        if stride < w || (nv12.len() as u64) < stride as u64 * h as u64 * 3 / 2 {
             return Ok(());
         }
         unsafe {
@@ -524,10 +522,8 @@ impl Gfx {
             c.Draw(3, 0);
             // Interval 0 hands the frame to the compositor at once and replaces any older frame
             // still waiting, so the picture is always the newest one.
-            self.swapchain.Present(0, DXGI_PRESENT(0)).ok()?;
+            self.swapchain.Present(0, DXGI_PRESENT(0)).ok()
         }
-        self.frames += 1;
-        Ok(())
     }
 }
 

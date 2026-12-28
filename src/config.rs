@@ -81,8 +81,12 @@ impl Config {
     }
 
     pub fn save(&self) {
+        // Written beside the old file first, so that a crash or power cut can't leave an empty one.
+        let (file, new) = (dir().join("settings.ini"), dir().join("settings.ini.new"));
         let _ = fs::create_dir_all(dir());
-        let _ = fs::write(dir().join("settings.ini"), self.to_text());
+        if let Err(e) = fs::write(&new, self.to_text()).and_then(|_| fs::rename(&new, &file)) {
+            crate::log!("saving the settings: {e}");
+        }
     }
 
     fn parse(text: &str) -> Config {
@@ -101,10 +105,10 @@ impl Config {
                 "audio" => c.audio = v != "0",
                 "screen_off" => c.screen_off = v == "1",
                 "topmost" => c.topmost = v == "1",
-                "size" => c.size = v.parse().unwrap_or(0),
-                "pos" => c.pos = pair(v),
+                "size" => c.size = v.parse().unwrap_or(0).min(20_000),
+                "pos" => c.pos = pair::<i32>(v).filter(|p| p.0.abs().max(p.1.abs()) < 100_000),
                 "aspect" => {
-                    if let Some((w, h)) = pair::<u32>(v).filter(|p| p.0 > 0 && p.1 > 0) {
+                    if let Some((w, h)) = pair::<u32>(v).filter(|p| (16..=8192).contains(&p.0) && (16..=8192).contains(&p.1)) {
                         c.aspect = (w, h)
                     }
                 }
@@ -173,5 +177,8 @@ mod tests {
     #[test]
     fn bad_values_fall_back() {
         assert_eq!(Config::parse("aspect=0,0\nsize=x\npos=1\nnonsense\n"), Config::default());
+        assert_eq!(Config::parse("aspect=1,4000000000\nsize=-5\npos=2147483647,0\ncareful=200\n").aspect, (1080, 2424));
+        let c = Config::parse("size=4000000000\npos=-1920,2147483647\n");
+        assert_eq!((c.size, c.pos), (20_000, None));
     }
 }

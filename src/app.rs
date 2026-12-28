@@ -22,7 +22,9 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{
+    GetModuleHandleW, GetProcAddress, LoadLibraryW, SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -44,6 +46,8 @@ const TIMER_RETRY: usize = 4;
 const TIMER_UPDATE: usize = 5;
 const TIMER_CURSOR: usize = 6;
 const TIMER_TURN: usize = 7;
+const TIMER_EVENTS: usize = 8;
+const TIMER_TYPED: usize = 9;
 const UPDATE_EVERY: u32 = 12 * 60 * 60 * 1000;
 
 thread_local! {
@@ -154,11 +158,17 @@ struct App {
     pinch: Option<Pinch>,
     clip_seq: u32,
     high_surrogate: Option<u16>,
+    /// Characters waiting to be pasted together.
+    typed: String,
+    /// Android codes of the keys now held down.
+    held: Vec<u32>,
     screen_dark: bool,
 }
 
 pub fn run() {
     unsafe {
+        // Never load a library from the folder the app lies in; see build.rs.
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let _ = SetCurrentProcessExplicitAppUserModelID(w!("Kagami.App"));
 
@@ -246,6 +256,7 @@ pub fn run() {
             }
         }
         // Everything is closed and saved. A normal exit would still wait for a network request that is under way.
+        let _done = update::SWAP.lock();
         log!("closed");
         let _ = TerminateProcess(GetCurrentProcess(), 0);
     }
@@ -283,6 +294,10 @@ extern "system" fn menu_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
 fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, f: fn(&mut App, u32, WPARAM, LPARAM) -> Reply) -> LRESULT {
     let reply = APP.with(|a| match a.try_borrow_mut() {
         Ok(mut a) => a.as_mut().map_or(Reply::Default, |app| f(app, msg, wp, lp)),
+        Err(_) if msg == WM_EVENT => {
+            unsafe { SetTimer(Some(hwnd), TIMER_EVENTS, 30, None) }; // looked at in a moment
+            Reply::Done(0)
+        }
         Err(_) => Reply::Default,
     });
     match reply {
@@ -424,6 +439,8 @@ impl App {
             pinch: None,
             clip_seq: 0,
             high_surrogate: None,
+            typed: String::new(),
+            held: Vec::new(),
             screen_dark: false,
         })
     }
@@ -690,6 +707,9 @@ impl App {
     }
 
     fn resize_by(&mut self, factor: f32) {
+        if self.full {
+            return;
+        }
         let long = self.layout.screen.w.max(self.layout.screen.h) as f32 / self.layout.scale;
         self.cfg.size = if factor == 0.0 { 0 } else { (long * factor).max(MIN_LONG) as u32 };
         self.relayout(Keep::Center);
@@ -716,6 +736,15 @@ impl App {
     }
 
     // ---- What to show and which phone to use ----
+
+    /// Whether the card is about an update. Offers wait until full screen mode is over.
+    fn update_shown(&self) -> bool {
+        match self.update {
+            Stage::None => false,
+            Stage::Offered(_) => !self.full,
+            _ => true,
+        }
+    }
 
     fn make_card(&self) -> Option<Card> {
         let text = |t: &str| Some(t.to_string());
@@ -945,7 +974,9 @@ impl App {
     fn disconnect(&mut self) {
         self.session = None;
         self.blocked = false;
-        self.video = None;
+        (self.video, self.resuming) = (None, None);
+        self.typed.clear();
+        self.held.clear();
         self.touching = false;
         self.pinch = None;
         self.gfx.lock().unwrap().clear_video();
@@ -962,9 +993,16 @@ impl App {
     /// Restarts the stream so that changed options take effect.
     fn restart(&mut self) {
         if let Some(d) = self.session.as_ref().map(|s| s.device.clone()) {
-            self.resuming = self.video.or(self.resuming);
+            let last = self.video.or(self.resuming);
             self.connect(d);
+            self.resuming = last;
             self.refresh_card();
+        }
+    }
+
+    fn events(&mut self) {
+        while let Some(e) = next_event() {
+            self.event(e);
         }
     }
 
@@ -984,7 +1022,7 @@ impl App {
                 let gone = |s: &Session| !self.devices.iter().any(|d| d.ready() && d.serial == s.device.serial);
                 if self.session.as_ref().is_some_and(gone) {
                     self.disconnect();
-                    (self.resuming, self.turn) = (None, None);
+                    self.turn = None;
                 }
                 self.decide();
             }
@@ -997,15 +1035,23 @@ impl App {
                     return;
                 }
                 let first = self.video.is_none();
-                self.cancel_touch();
+                let (touching, pinch) = (std::mem::take(&mut self.touching), self.pinch.take());
                 self.video = Some(size);
                 self.resuming = None;
-                self.pinch = None;
                 if self.turning.is_some_and(|(wide, _)| wide == (size.0 > size.1)) {
                     self.turning = None;
                 }
                 self.refresh_card();
                 self.keep_awake();
+                // Fingers that were down while the phone turned are lifted only now: the phone ignores positions
+                // on a screen of the old size, and would believe they are still there.
+                if touching {
+                    let (x, y) = self.last_touch;
+                    self.touch(ACTION_UP, POINTER_FINGER, (x.min(size.0 as i32 - 1), y.min(size.1 as i32 - 1)));
+                }
+                if let Some(p) = pinch {
+                    self.lift(p);
+                }
                 if first {
                     self.forgive();
                     self.cfg.careful = self.careful;
@@ -1028,7 +1074,7 @@ impl App {
                 }
                 let never_worked = self.video.is_none();
                 self.disconnect();
-                (self.resuming, self.turn) = (None, None);
+                self.turn = None;
                 self.failures += 1;
                 if never_worked && by_phone {
                     // Its own words for "that doesn't work here"; the next attempt asks for less.
@@ -1065,6 +1111,7 @@ impl App {
                     self.clip_seq = clipboard::sequence();
                 }
             }
+            Event::CantType(c) => self.type_by_pasting(c),
             Event::Toast(t) => self.show_toast(t),
             Event::Paired(r) => {
                 self.pairing = None;
@@ -1143,7 +1190,7 @@ impl App {
     }
 
     fn position(&self, (x, y): (i32, i32)) -> Position {
-        let (width, height) = self.layout.video;
+        let (width, height) = self.video.unwrap_or(self.layout.video);
         Position { x, y, width: width as u16, height: height as u16 }
     }
 
@@ -1215,10 +1262,14 @@ impl App {
 
     fn end_zoom(&mut self) {
         if let Some(p) = self.pinch.take() {
-            let size = (self.layout.video.0 as f32, self.layout.video.1 as f32);
-            self.touch(ACTION_UP, POINTER_VIRTUAL_FINGER, p.finger(-1.0, size));
-            self.touch(ACTION_UP, POINTER_FINGER, p.finger(1.0, size));
+            self.lift(p);
         }
+    }
+
+    fn lift(&self, p: Pinch) {
+        let (w, h) = self.video.unwrap_or(self.layout.video);
+        self.touch(ACTION_UP, POINTER_VIRTUAL_FINGER, p.finger(-1.0, (w as f32, h as f32)));
+        self.touch(ACTION_UP, POINTER_FINGER, p.finger(1.0, (w as f32, h as f32)));
     }
 
     /// Makes text copied on the PC available on the phone.
@@ -1228,7 +1279,7 @@ impl App {
             return;
         }
         self.clip_seq = seq;
-        if !clipboard::is_private() {
+        if !clipboard::is_private(self.hwnd) {
             if let Some(text) = clipboard::get(self.hwnd) {
                 self.tell(Msg::SetClipboard { sequence: 0, paste: false, text });
             }
@@ -1281,21 +1332,25 @@ impl App {
             self.open_menu(None);
             return true;
         }
+        // While a message covers the phone's screen, nobody can see what a key would do there.
+        let covered = self.card.is_some();
         if ctrl && !alt {
+            self.paste_typed();
             match vk {
-                0x31 => self.tap_key(keymap::HOME, 0),
-                0x32 => self.tap_key(keymap::APP_SWITCH, 0),
-                0x33 => self.tell(Msg::ExpandNotifications),
                 0x30 | 0x60 => self.resize_by(0.0),
                 0xBB | 0x6B => self.resize_by(1.08),
                 0xBD | 0x6D => self.resize_by(1.0 / 1.08),
+                0x53 if shift => self.command(M_SCREENSHOT),
+                0x4F if shift => self.command(M_SEND),
+                _ if covered => return false,
+                0x31 => self.tap_key(keymap::HOME, 0),
+                0x32 => self.tap_key(keymap::APP_SWITCH, 0),
+                0x33 => self.tell(Msg::ExpandNotifications),
                 0x26 => self.tap_key(keymap::VOLUME_UP, 0),
                 0x28 => self.tap_key(keymap::VOLUME_DOWN, 0),
                 0x43 => self.tell(Msg::GetClipboard { copy_key: COPY_KEY_COPY }),
                 0x58 => self.tell(Msg::GetClipboard { copy_key: COPY_KEY_CUT }),
                 0x56 => self.paste(),
-                0x53 if shift => self.command(M_SCREENSHOT),
-                0x4F if shift => self.command(M_SEND),
                 0x52 if shift => self.command(M_ROTATE),
                 _ => {
                     let Some(code) = keymap::shortcut(vk) else { return false };
@@ -1304,15 +1359,30 @@ impl App {
             }
             return true;
         }
+        if covered {
+            return false;
+        }
         if vk == VK_ESCAPE.0 {
             self.back();
             return true;
         }
         if let (Some(code), false) = (keymap::special(vk), alt) {
+            self.paste_typed();
+            if !self.held.contains(&code) {
+                self.held.push(code);
+            }
             self.key(ACTION_DOWN, code, repeat, if shift { keymap::META_SHIFT } else { 0 });
             return true;
         }
         false
+    }
+
+    /// Every key that went down on the phone comes up again, whatever else is pressed by then.
+    fn key_up(&mut self, code: u32) {
+        if let Some(i) = self.held.iter().position(|c| *c == code) {
+            self.held.swap_remove(i);
+            self.key(ACTION_UP, code, 0, 0);
+        }
     }
 
     fn char_typed(&mut self, unit: u16) {
@@ -1325,14 +1395,28 @@ impl App {
             _ => vec![unit],
         };
         let Some(c) = char::decode_utf16(units).next().and_then(Result::ok) else { return };
-        if c.is_control() {
+        if c.is_control() || self.card.is_some() {
             return;
         }
-        if (c as u32) < 0x250 {
+        if (c as u32) < 0x250 && self.typed.is_empty() {
             self.tell(Msg::Text(c.into()));
         } else {
-            // Android can't "type" other scripts or emoji as key presses, but it can paste them.
-            self.tell(Msg::SetClipboard { sequence: 0, paste: true, text: c.into() });
+            self.type_by_pasting(c);
+        }
+    }
+
+    /// Android can't "type" other scripts or emoji as key presses, but it can paste them. Whole words and many
+    /// emoji arrive as several characters at once. They are pasted together: apps read the clipboard a moment
+    /// later, and would find only the last piece there.
+    fn type_by_pasting(&mut self, c: char) {
+        self.typed.push(c);
+        unsafe { SetTimer(Some(self.hwnd), TIMER_TYPED, 15, None) };
+    }
+
+    fn paste_typed(&mut self) {
+        let text = std::mem::take(&mut self.typed);
+        if !text.is_empty() {
+            self.tell(Msg::SetClipboard { sequence: 0, paste: true, text });
         }
     }
 
@@ -1606,6 +1690,7 @@ impl App {
             M_QUIT => self.post(WM_CLOSE, 0),
             _ if id >= M_DEVICE => {
                 if let Some(d) = self.devices.get(id - M_DEVICE).cloned() {
+                    self.paused_by_user = false;
                     self.chosen = Some(d.serial.clone());
                     self.forgive();
                     self.connect(d);
@@ -1678,7 +1763,7 @@ impl App {
             return;
         }
         let setting_up = !card.steps.is_empty();
-        if !matches!(self.update, Stage::None) {
+        if self.update_shown() {
             match std::mem::take(&mut self.update) {
                 Stage::Offered(r) if hit == Hit::Primary => {
                     self.update = Stage::Installing(0);
@@ -1728,8 +1813,7 @@ impl App {
         }
         match msg {
             WM_EVENT => {
-                let e = unsafe { Box::from_raw(lp.0 as *mut Event) };
-                self.event(*e);
+                self.events();
                 Reply::Done(0)
             }
             WM_PAINT => {
@@ -1836,6 +1920,7 @@ impl App {
                 self.set_full(true);
                 Reply::Done(0)
             }
+            WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN if self.card.is_some() => Reply::Done(0),
             WM_RBUTTONDOWN if self.layout.hit(px, py) == Hit::Screen => {
                 self.back();
                 Reply::Done(0)
@@ -1868,14 +1953,20 @@ impl App {
                 let repeat = if lp.0 & (1 << 30) != 0 { (lp.0 & 0xffff) as u32 } else { 0 };
                 if self.key_down(wp.0 as u16, repeat) { Reply::Done(0) } else { Reply::Default }
             }
-            WM_KEYUP => {
+            WM_KEYUP | WM_SYSKEYUP => {
                 if let Some(code) = keymap::special(wp.0 as u16) {
-                    if unsafe { GetKeyState(VK_CONTROL.0 as i32) } >= 0 {
-                        self.key(ACTION_UP, code, 0, 0);
-                    }
+                    self.key_up(code);
                 }
                 Reply::Default
             }
+            WM_KILLFOCUS => {
+                while let Some(code) = self.held.last() {
+                    self.key_up(*code); // its release goes to another window
+                }
+                Reply::Default
+            }
+            // Alt on its own would open the window's hidden menu, and the next letter typed would be lost in it.
+            WM_SYSCOMMAND if wp.0 & 0xfff0 == SC_KEYMENU as usize && lp.0 == 0 => Reply::Done(0),
             WM_SYSCHAR if wp.0 as u16 == VK_RETURN.0 => Reply::Done(0), // Alt+Enter was handled; no beep
             WM_CHAR => {
                 self.char_typed(wp.0 as u16);
@@ -1909,6 +2000,8 @@ impl App {
                     TIMER_BAR => self.bar_hold = false,
                     TIMER_UPDATE => self.look_for_update(false),
                     TIMER_TURN => self.check_turn(),
+                    TIMER_EVENTS => self.events(),
+                    TIMER_TYPED => self.paste_typed(),
                     TIMER_CURSOR if self.full => {
                         if self.menu.is_none() && !self.touching && self.hover_on_bar().is_none() {
                             self.pointer_hidden = true;

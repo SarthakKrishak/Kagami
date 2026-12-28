@@ -4,6 +4,9 @@ fn main() {
     // Some editions of Windows come without this one. Loading it only when it is used lets the app say so.
     println!("cargo:rustc-link-arg-bins=/DELAYLOAD:mfplat.dll");
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    // Take the libraries needed at the start from Windows' own folder only. Otherwise Windows looks next to the
+    // .exe first, which is usually the Downloads folder: a bad file there would run as part of the app.
+    println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     println!("cargo:rerun-if-changed=assets/app.ico");
     println!("cargo:rerun-if-changed=assets/app.manifest");
     let mut res = winresource::WindowsResource::new();

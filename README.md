@@ -4,7 +4,7 @@ Use your Android phone from a phone-shaped window on Windows: see the screen, ta
 audio, copy and paste, and drop files onto it. Full screen shows nothing but the phone's picture. Works over USB or Wi-Fi. Free, with no account,
 no ads and no cloud: the picture, sound and files stay between the PC and the phone. *Kagami* is Japanese for "mirror".
 
-**Version 1.2.** So far it has been tested with one real phone (Android 17, over Wi-Fi) and a simulated one, on Windows 11.
+**Version 1.2.1.** So far it has been tested with one real phone (Android 17, over Wi-Fi) and a simulated one, on Windows 11.
 
 ## First-time setup on the phone
 
@@ -62,6 +62,8 @@ phone goes to the PC. Text that a password manager marks as private is only sent
 - A PC can connect only after you tap **Allow** on the phone. Undo it with **Revoke USB debugging authorizations** in
   Developer options, and turn USB debugging off when you're done.
 - Kagami adds no app to the phone and doesn't need root.
+- Kagami takes the libraries it needs only from Windows' own folder, so another file in your Downloads folder can't slip
+  into it.
 - The app goes online only to read [latest.txt](website/latest.txt) from its website and, if you click **Update now**, to
   download the new version. Turn that off with **Tell me about new versions** in the menu.
 - **Switch to Wi-Fi** uses adb's older network mode, which isn't encrypted. Use it only on a network you trust.

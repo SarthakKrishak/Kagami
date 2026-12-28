@@ -8,6 +8,7 @@ use crate::control::{read_device_msg, truncate, DeviceMsg, Msg};
 use crate::decoder::{self, Decoder, Frame};
 use crate::gfx::{self, Gfx};
 use crate::sps::{color_info, ColorInfo};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -19,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -29,6 +31,8 @@ const SERVER_PATH: &str = "/data/local/tmp/kagami-server.jar";
 const MAX_PACKET: usize = 32 << 20;
 /// How long a phone may take to send its first picture.
 const FIRST_PICTURE: Duration = Duration::from_secs(12);
+/// What a phone reported longer ago than this has nothing to do with the connection ending now.
+const STILL_MATTERS: Duration = Duration::from_secs(10);
 
 pub const WM_EVENT: u32 = WM_APP + 1;
 
@@ -43,6 +47,8 @@ pub enum Event {
     /// The connection can't keep up, so the picture runs further and further behind.
     TooSlow { session: u32 },
     Clipboard(String),
+    /// The phone has no key press for this character.
+    CantType(char),
     Toast(String),
     Paired(Result<(), String>),
     /// The phone shows its screen but refuses clicks and typing.
@@ -60,15 +66,20 @@ pub enum Event {
 #[derive(Clone, Copy)]
 pub struct Mailbox(pub isize);
 
+/// Events wait here rather than inside the window message, which any program could send.
+static EVENTS: Mutex<VecDeque<Event>> = Mutex::new(VecDeque::new());
+
 impl Mailbox {
     pub fn post(self, e: Event) {
-        let p = Box::into_raw(Box::new(e));
+        EVENTS.lock().unwrap().push_back(e);
         unsafe {
-            if PostMessageW(Some(HWND(self.0 as _)), WM_EVENT, WPARAM(0), LPARAM(p as isize)).is_err() {
-                drop(Box::from_raw(p));
-            }
+            let _ = PostMessageW(Some(HWND(self.0 as _)), WM_EVENT, WPARAM(0), LPARAM(0));
         }
     }
+}
+
+pub fn next_event() -> Option<Event> {
+    EVENTS.lock().unwrap().pop_front()
 }
 
 #[derive(Clone, Copy)]
@@ -88,13 +99,23 @@ struct Shared {
     stop: AtomicBool,
     sockets: Mutex<Vec<TcpStream>>,
     player: Mutex<Option<Arc<Player>>>,
-    last_error: Mutex<Option<String>>,
+    /// What the phone last said went wrong, and when.
+    last_error: Mutex<Option<(Instant, String)>>,
 }
 
 impl Shared {
     fn keep(&self, s: &TcpStream) -> io::Result<()> {
         self.sockets.lock().unwrap().push(s.try_clone()?);
         Ok(())
+    }
+    fn went_wrong(&self, what: &str) {
+        *self.last_error.lock().unwrap() = Some((Instant::now(), what.into()));
+    }
+    /// Notes why, if `e` means that the phone stayed silent for too long.
+    fn silent(&self, e: &io::Error) {
+        if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
+            self.went_wrong("The phone connected but sent no picture.");
+        }
     }
     fn close(&self) {
         self.stop.store(true, Ordering::Relaxed);
@@ -132,6 +153,7 @@ impl Session {
             let stopped = run.shared.stop.load(Ordering::Relaxed);
             run.shared.close();
             let told = run.shared.last_error.lock().unwrap().take();
+            let told = told.filter(|(at, _)| at.elapsed() < STILL_MATTERS).map(|(_, what)| what);
             let by_phone = told.is_some();
             let reason = result.err().filter(|_| !stopped).map(|e| told.unwrap_or_else(|| e.to_string()));
             crate::log!("session {id} ended: {reason:?}");
@@ -174,9 +196,12 @@ fn be32(b: &[u8]) -> u32 {
     u32::from_be_bytes([b[0], b[1], b[2], b[3]])
 }
 
+/// For the pairing password and the name of the connection, which others must not be able to guess.
 fn random_u32() -> u32 {
-    use std::hash::{BuildHasher, Hasher};
-    std::hash::RandomState::new().build_hasher().finish() as u32
+    let mut b = [0; 4];
+    let status = unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    assert!(status.is_ok(), "Windows has no random numbers");
+    u32::from_ne_bytes(b)
 }
 
 impl Run {
@@ -214,7 +239,10 @@ impl Run {
             let (exited, shared, mail) = (exited.clone(), self.shared.clone(), self.mail);
             let mut blocked = false;
             spawn("server-log", move || {
-                for line in BufReader::new(console).lines().map_while(Result::ok) {
+                // Phones may print anything, so lines are neither trusted to be text nor to end.
+                let (mut from, mut bytes) = (BufReader::new(console), Vec::new());
+                while from.by_ref().take(8 << 10).read_until(b'\n', &mut bytes).is_ok_and(|n| n > 0) {
+                    let line = String::from_utf8_lossy(&std::mem::take(&mut bytes)).into_owned();
                     let line = line.trim_end();
                     // Android names this permission when a phone needs a second switch for clicks. From then on
                     // the phone repeats it for every touch, so nothing more is logged.
@@ -223,9 +251,13 @@ impl Run {
                     } else if blocked {
                         continue;
                     }
+                    if let Some(c) = cant_type(line) {
+                        mail.post(Event::CantType(c));
+                        continue;
+                    }
                     crate::log!("phone: {line}");
                     if let Some(e) = line.strip_prefix("[server] ERROR: ") {
-                        *shared.last_error.lock().unwrap() = Some(e.to_string());
+                        shared.went_wrong(e);
                     }
                 }
                 exited.store(true, Ordering::Relaxed);
@@ -243,6 +275,7 @@ impl Run {
             }
         };
         self.shared.keep(&video)?;
+        video.set_read_timeout(Some(FIRST_PICTURE))?;
         let audio = if self.opts.audio { Some(adb::open(&self.serial, &name)?) } else { None };
         let control = adb::open(&self.serial, &name)?;
         self.shared.keep(&control)?;
@@ -271,14 +304,14 @@ impl Run {
         }
 
         let mut name = [0u8; 64];
-        video.read_exact(&mut name)?;
+        video.read_exact(&mut name).inspect_err(|e| self.shared.silent(e))?;
         crate::log!("connected to {} in {:?}", String::from_utf8_lossy(&name).trim_end_matches('\0'), begin.elapsed());
         self.receive_video(video, begin)
     }
 
     fn receive_video(&self, mut s: TcpStream, begin: Instant) -> io::Result<()> {
         let mut codec = [0u8; 4];
-        s.read_exact(&mut codec)?;
+        s.read_exact(&mut codec).inspect_err(|e| self.shared.silent(e))?;
         if &codec != b"h264" {
             return Err(invalid("The phone could not start its video encoder"));
         }
@@ -295,14 +328,10 @@ impl Run {
         // Nothing is decoded while the window is minimized. Decoding can only resume at a complete picture.
         let mut asleep = false;
         let mut undecoded = 0;
+        // Until there is a picture, the phone may not stay silent for long. A still screen sends nothing at all.
         let mut waiting = true;
-        s.set_read_timeout(Some(FIRST_PICTURE))?;
         loop {
-            s.read_exact(&mut head).inspect_err(|e| {
-                if waiting && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) {
-                    *self.shared.last_error.lock().unwrap() = Some("The phone connected but sent no picture.".into());
-                }
-            })?;
+            s.read_exact(&mut head).inspect_err(|e| self.shared.silent(e))?;
             if head[0] & 0x80 != 0 {
                 size = (be32(&head[4..]), be32(&head[8..]));
                 if size.0 == 0 || size.1 == 0 || size.0 > 8192 || size.1 > 8192 {
@@ -318,7 +347,7 @@ impl Run {
                 continue;
             }
             let len = be32(&head[8..]) as usize;
-            if len > MAX_PACKET {
+            if config_len + len > MAX_PACKET {
                 return Err(invalid("Video packet too large"));
             }
             packet.resize(config_len + len, 0);
@@ -332,11 +361,11 @@ impl Run {
                 continue;
             }
             config_len = 0;
-            if std::mem::take(&mut waiting) {
-                s.set_read_timeout(None)?;
-            }
             if self.gfx.lock().unwrap().paused {
                 asleep = true;
+                if std::mem::take(&mut waiting) {
+                    s.set_read_timeout(None)?;
+                }
                 continue;
             }
             let complete = head[0] & 0x20 != 0;
@@ -383,9 +412,17 @@ impl Run {
                 crate::log!("decoding on the processor from now on: {:?}", decoded.as_ref().err());
                 return Err(io::Error::other("The graphics card couldn't decode the picture"));
             }
+            if waiting && (decoded.is_err() || undecoded >= 6) {
+                // Counts as the phone's word, so that the next attempt asks for a simpler picture.
+                self.shared.went_wrong("This PC can't show the picture this phone sends.");
+                return Err(invalid("undecodable"));
+            }
             decoded.map_err(io::Error::other)?;
-            if !std::mem::replace(&mut announced, true) {
+            if shown > 0 && !std::mem::replace(&mut announced, true) {
                 self.mail.post(Event::VideoSize { session: self.id, size });
+                if std::mem::take(&mut waiting) {
+                    s.set_read_timeout(None)?;
+                }
             }
             stats.add(arrived.elapsed(), shown, held, &mut delay, begin);
         }
@@ -486,6 +523,12 @@ impl Stats {
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
     let _ = thread::Builder::new().name(name.into()).stack_size(256 << 10).spawn(f);
+}
+
+/// The character from "Could not inject char u+00a3".
+fn cant_type(line: &str) -> Option<char> {
+    let (_, code) = line.split_once("Could not inject char u+")?;
+    u32::from_str_radix(code.trim(), 16).ok().and_then(char::from_u32).filter(|c| !c.is_control())
 }
 
 fn receive_audio(mut s: TcpStream, shared: &Shared) -> io::Result<()> {
@@ -615,13 +658,22 @@ enum Data {
 
 const DOWNLOADS: &str = "/sdcard/Download";
 
+/// Files are sent one lot after the other. Two at once could pick the same free name, or install each other's app.
+static SENDING: Mutex<()> = Mutex::new(());
+
+/// The last part of a path. A whole drive has none.
+fn name_of(path: &Path) -> String {
+    path.file_name().map_or("Files".into(), |n| n.to_string_lossy().into_owned())
+}
+
 /// Installs .apk files and copies everything else, folders included, to the phone's Download folder.
 pub fn send_files(serial: String, files: Vec<PathBuf>, tx: Sender<Msg>, mail: Mailbox) {
     spawn("files", move || {
+        let _turn = SENDING.lock().unwrap();
         let (apps, files): (Vec<_>, Vec<_>) =
             files.into_iter().partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("apk")) && p.is_file());
         for app in apps {
-            let name = app.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let name = name_of(&app);
             let text = install(&serial, &app, &name, mail).unwrap_or_else(|e| {
                 crate::log!("installing: {e}");
                 format!("Couldn't install {name}: {e}")
@@ -630,7 +682,7 @@ pub fn send_files(serial: String, files: Vec<PathBuf>, tx: Sender<Msg>, mail: Ma
         }
         let mut parcels = Vec::new();
         for path in files {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let name = name_of(&path);
             pack(path, name, &mut parcels);
         }
         deliver(&serial, parcels, &tx, mail);
@@ -639,18 +691,24 @@ pub fn send_files(serial: String, files: Vec<PathBuf>, tx: Sender<Msg>, mail: Ma
 
 /// Copies a picture from the clipboard to the phone.
 pub fn send_picture(serial: String, name: String, png: Vec<u8>, tx: Sender<Msg>, mail: Mailbox) {
-    spawn("files", move || deliver(&serial, vec![Parcel { name, data: Data::Memory(png) }], &tx, mail));
+    spawn("files", move || {
+        let _turn = SENDING.lock().unwrap();
+        deliver(&serial, vec![Parcel { name, data: Data::Memory(png) }], &tx, mail);
+    });
 }
 
 /// Lists a file, or everything inside a folder. Links are left out: they could lead round in circles.
 fn pack(path: PathBuf, name: String, out: &mut Vec<Parcel>) {
-    match std::fs::read_dir(&path) {
-        Ok(inside) => {
-            for e in inside.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink())) {
-                pack(e.path(), format!("{name}/{}", e.file_name().to_string_lossy()), out);
+    let mut todo = vec![(path, name)];
+    while let Some((path, name)) = todo.pop() {
+        match std::fs::read_dir(&path) {
+            Ok(inside) => {
+                for e in inside.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_symlink())) {
+                    todo.push((e.path(), format!("{name}/{}", e.file_name().to_string_lossy())));
+                }
             }
+            Err(_) => out.push(Parcel { name, data: Data::File(path) }),
         }
-        Err(_) => out.push(Parcel { name, data: Data::File(path) }),
     }
 }
 
@@ -662,7 +720,7 @@ fn numbered(name: &str, n: u32) -> String {
     }
 }
 
-/// Picks a name that is still free, so nothing on the phone is ever overwritten.
+/// Picks a name that is still free, so nothing is ever overwritten.
 fn free_name(name: &str, mut taken: impl FnMut(&str) -> io::Result<bool>) -> io::Result<String> {
     let mut free = name.to_string();
     let mut n = 0;
@@ -778,12 +836,14 @@ pub fn show_on_phone(serial: String, link: Option<String>, mail: Mailbox) {
 pub fn screenshot(serial: String, folder: PathBuf, file: String, mail: Mailbox) {
     spawn("screenshot", move || {
         let save = || -> io::Result<()> {
-            let png = adb::exec(&serial, "screencap -p")?;
+            // Phones with two screens also print a warning, which would end up in the picture.
+            let png = adb::exec(&serial, "screencap -p 2>/dev/null")?;
             if !png.starts_with(b"\x89PNG") {
                 return Err(invalid("the phone did not return a picture"));
             }
             std::fs::create_dir_all(&folder)?;
-            std::fs::write(folder.join(&file), png)
+            let name = free_name(&file, |n| Ok(folder.join(n).exists()))?;
+            File::create_new(folder.join(name))?.write_all(&png)
         };
         mail.post(Event::Toast(match save() {
             Ok(()) => "Screenshot saved to Pictures".into(),
@@ -796,7 +856,7 @@ pub fn screenshot(serial: String, folder: PathBuf, file: String, mail: Mailbox) 
 pub fn go_wireless(serial: String, mail: Mailbox) {
     spawn("go-wireless", move || {
         let attempt = || -> io::Result<String> {
-            let ip = find_ip(&adb::shell(&serial, "ip -f inet addr show wlan0")?)
+            let ip = find_ip(&adb::shell(&serial, "ip -f inet addr show")?)
                 .ok_or_else(|| io::Error::other("connect the phone to Wi-Fi first"))?;
             adb::open(&serial, "tcpip:5555")?.read_to_end(&mut Vec::new())?;
             let addr = format!("{ip}:5555");
@@ -815,10 +875,20 @@ pub fn go_wireless(serial: String, mail: Mailbox) {
     });
 }
 
+/// The phone's address on its Wi-Fi network. Mobile data, VPNs and hotspots have addresses too, but the PC
+/// can't reach the phone there. Nearly every phone calls its Wi-Fi "wlan0".
 fn find_ip(text: &str) -> Option<String> {
-    let after = text.split("inet ").nth(1)?;
-    let ip = after.split(['/', ' ']).next()?;
-    ip.parse::<std::net::Ipv4Addr>().ok().map(|i| i.to_string())
+    let (mut found, mut on) = (Vec::new(), "");
+    for line in text.lines() {
+        if let Some(after) = line.trim_start().strip_prefix("inet ") {
+            let ip = after.split(['/', ' ']).next().and_then(|ip| ip.parse::<std::net::Ipv4Addr>().ok());
+            found.extend(ip.map(|ip| (on, ip)));
+        } else if let Some((_, rest)) = line.split_once(": ").filter(|_| !line.starts_with(' ')) {
+            on = rest.split([':', '@']).next().unwrap_or("");
+        }
+    }
+    let names = ["wlan0", "wlan", "wifi", "wl", "mlan", "eth"];
+    names.iter().find_map(|n| found.iter().find(|f| f.0.starts_with(n))).map(|f| f.1.to_string())
 }
 
 pub fn connect_wifi(addr: &str) -> bool {
@@ -919,7 +989,29 @@ mod tests {
     fn finds_wifi_address() {
         let t = "30: wlan0: <BROADCAST,MULTICAST,UP> mtu 1500\n    inet 192.168.1.42/24 brd 192.168.1.255 scope global wlan0\n";
         assert_eq!(find_ip(t).as_deref(), Some("192.168.1.42"));
-        assert_eq!(find_ip("Device \"wlan0\" does not exist."), None);
+        assert_eq!(find_ip(""), None);
+        let part = |name: &str, ip: &str| format!("7: {name}: <UP> mtu 1500\r\n    inet {ip}/24 scope global {name}\r\n");
+        let all = [("lo", "127.0.0.1"), ("rmnet_data0@rmnet_ipa0", "10.9.8.7"), ("swlan0", "192.168.43.1"), ("tun0", "10.0.0.2")];
+        let others: String = all.iter().map(|(n, ip)| part(n, ip)).collect();
+        assert_eq!(find_ip(&others), None, "only addresses the PC can't reach");
+        assert_eq!(find_ip(&(others.clone() + &part("wlan1", "192.168.1.8"))).as_deref(), Some("192.168.1.8"));
+        assert_eq!(find_ip(&(others + &part("wlan1", "1.1.1.1") + &part("wlan0", "1.1.1.2"))).as_deref(), Some("1.1.1.2"));
+    }
+
+    #[test]
+    fn characters_the_phone_cannot_type() {
+        assert_eq!(cant_type("[server] WARN: Could not inject char u+00a3"), Some('£'));
+        assert_eq!(cant_type("[server] WARN: Could not inject char u+0009"), None);
+        assert_eq!(cant_type("[server] WARN: Could not inject char u+d83d"), None);
+        assert_eq!(cant_type("[server] INFO: Device: x"), None);
+    }
+
+    #[test]
+    fn random_numbers_differ() {
+        let mut n: Vec<_> = (0..64).map(|_| random_u32()).collect();
+        n.sort();
+        n.dedup();
+        assert!(n.len() >= 63);
     }
 
     #[test]
@@ -966,6 +1058,7 @@ mod tests {
         names.sort();
         assert_eq!(names, ["Trip/in/deep/two.txt", "Trip/one.txt"]);
         std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((name_of(Path::new("E:\\")), name_of(Path::new("E:\\a\\b.txt"))), ("Files".into(), "b.txt".into()));
     }
 
     #[test]

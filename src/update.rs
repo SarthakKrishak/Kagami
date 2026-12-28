@@ -6,12 +6,16 @@
 use crate::session::{Event, Mailbox};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::{fs, thread, time::Duration};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 
 const MAX_DOWNLOAD: usize = 200 << 20;
+
+/// Held while the program's file is being swapped. Closing waits for it: stopping halfway could leave no file at all.
+pub static SWAP: Mutex<()> = Mutex::new(());
 
 /// The website. Tests point this at a server on the same PC.
 pub fn site() -> String {
@@ -61,19 +65,32 @@ fn parse(text: &str) -> Option<Release> {
         .then(|| Release { version: version.into(), sha256 })
 }
 
+fn is_newer(r: &Release) -> bool {
+    parts(&r.version) > parts(env!("CARGO_PKG_VERSION"))
+}
+
+/// What the website offers right now.
+fn latest() -> Result<Option<Release>, String> {
+    Ok(parse(&String::from_utf8_lossy(&download(&format!("{}/latest.txt", site()), 4096, |_| {})?)))
+}
+
 /// Looks for a newer version in the background. `answer` also reports when there is none.
 pub fn check(mail: Mailbox, answer: bool) {
     let _ = thread::Builder::new().name("update-check".into()).spawn(move || {
-        let found = download(&format!("{}/latest.txt", site()), 4096, |_| {});
-        match found.map(|b| parse(&String::from_utf8_lossy(&b))) {
-            Ok(Some(r)) if parts(&r.version) > parts(env!("CARGO_PKG_VERSION")) => {
+        match latest() {
+            Ok(Some(r)) if is_newer(&r) => {
                 crate::log!("version {} is out", r.version);
                 mail.post(Event::UpdateFound(r));
             }
             Ok(Some(_)) if answer => mail.post(Event::Toast(format!("Kagami {} is the newest version", current()))),
             Ok(Some(_)) => {}
             Ok(None) => crate::log!("update check: latest.txt makes no sense"),
-            Err(e) => crate::log!("update check: {e}"),
+            Err(e) => {
+                crate::log!("update check: {e}");
+                if answer {
+                    mail.post(Event::Toast(e));
+                }
+            }
         }
     });
 }
@@ -82,6 +99,8 @@ pub fn check(mail: Mailbox, answer: bool) {
 pub fn install(release: Release, mail: Mailbox) {
     let _ = thread::Builder::new().name("update".into()).spawn(move || {
         let work = || -> Result<PathBuf, String> {
+            // The offer may have been open for hours, and the website may hold a newer version by now.
+            let release = latest()?.filter(is_newer).unwrap_or(release);
             let mut last = 0;
             let data = download(&format!("{}/Kagami.exe", site()), MAX_DOWNLOAD, |percent| {
                 if percent != last {
@@ -94,10 +113,10 @@ pub fn install(release: Release, mail: Mailbox) {
             }
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             replace(&exe, &data).map_err(|e| format!("Kagami can't change its own file ({e})."))?;
+            crate::log!("updated to {}", release.version);
             Ok(exe)
         };
-        let result = work();
-        crate::log!("update to {}: {result:?}", release.version);
+        let result = work().inspect_err(|e| crate::log!("updating: {e}"));
         mail.post(Event::Updated(result));
     });
 }
@@ -110,6 +129,7 @@ fn beside(exe: &Path, ending: &str) -> PathBuf {
 
 /// Windows lets a running program be renamed but not overwritten, so the old file steps aside.
 fn replace(exe: &Path, data: &[u8]) -> std::io::Result<()> {
+    let _busy = SWAP.lock().unwrap();
     let (new, old) = (beside(exe, ".kagami-new"), beside(exe, ".kagami-old"));
     let _ = fs::remove_file(&old);
     let swap = || {
@@ -123,6 +143,7 @@ fn replace(exe: &Path, data: &[u8]) -> std::io::Result<()> {
 /// Removes the previous version after an update, once it has finished closing.
 pub fn clean_up() {
     let Ok(exe) = std::env::current_exe() else { return };
+    let _ = fs::remove_file(beside(&exe, ".kagami-new")); // from an update that was cut short
     let old = beside(&exe, ".kagami-old");
     if old.exists() {
         let _ = thread::Builder::new().name("clean-up".into()).spawn(move || {

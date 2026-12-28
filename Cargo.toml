@@ -1,6 +1,6 @@
 [package]
 name = "kagami"
-version = "1.2.0"
+version = "1.2.1"
 edition = "2021"
 description = "Use your Android phone from a phone-shaped window on Windows"
 default-run = "Kagami"
