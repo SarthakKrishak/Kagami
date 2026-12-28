@@ -29,6 +29,28 @@ nav a{text-decoration:none;font-size:16px;padding:10px 0}nav a:hover{text-decora
 .copy p{font-size:20px;line-height:1.5;color:var(--soft);margin:24px 0 32px;max-width:36ch}
 .copy .fine{font-size:15px;margin:16px 0 0;max-width:none;text-wrap:balance}
 .picture{display:block;width:100%;height:clamp(430px,100vh - 136px,720px);stroke:none;fill:none}
+.screen{position:relative}
+/* what happens on that screen, 14 seconds long; at rest it shows the finished document and the home screen */
+.live{position:absolute;inset:0}.live *{animation:14s linear infinite;transform-box:view-box}
+.live.rest *{animation-play-state:paused}
+.l-at{transform:translate(585px,538px);animation-name:l-at!important}
+.l-tap{animation-name:l-tap!important}.l-ring{opacity:0;animation-name:l-ring!important}
+.l-window,.l-line,.l-caret{animation-timing-function:steps(37)!important}.l-window{animation-name:l-window!important}.l-line{animation-name:l-line!important}.l-caret{opacity:0;animation-name:l-caret!important}.l-doc{animation:l-doc 14s linear infinite!important}
+.l-card,.l-chat,.l-mine,.l-back{opacity:0}.l-card{animation-name:l-card!important}.l-chat{animation-name:l-chat!important}.l-mine{animation-name:l-mine!important}.l-back{animation-name:l-back!important}
+.l-typed{animation-name:l-typed!important}.l-reply{animation-name:l-reply!important}
+@keyframes l-at{0%,15%{transform:translate(585px,538px);animation-timing-function:cubic-bezier(.45,0,.2,1)}22%,29%{transform:translate(346px,334px);animation-timing-function:cubic-bezier(.45,0,.2,1)}34%,51%{transform:translate(299px,574px);animation-timing-function:cubic-bezier(.45,0,.2,1)}55%,71%{transform:translate(350px,577px);animation-timing-function:cubic-bezier(.45,0,.2,1)}77%,82%{transform:translate(347px,80px);animation-timing-function:cubic-bezier(.45,0,.2,1)}90%,to{transform:translate(585px,538px)}}
+@keyframes l-tap{0%,23.500%,25.500%,35%,37%,56%,58%,78%,80%,to{transform:none}24.500%,36%,57%,79%{transform:scale(.82)}}
+@keyframes l-ring{0%,24%{opacity:0;transform:scale(.3)}24.500%{opacity:.9;transform:scale(.4)}28%{opacity:0;transform:scale(1.700)}28.010%,56.500%{opacity:0;transform:scale(.3)}57%{opacity:.9;transform:scale(.4)}60.500%{opacity:0;transform:scale(1.700)}60.510%,78.500%{opacity:0;transform:scale(.3)}79%{opacity:.9;transform:scale(.4)}82.500%,to{opacity:0;transform:scale(1.700)}}
+@keyframes l-window{0%,1%{transform:translateX(-312px)}13%,to{transform:none}}
+@keyframes l-line{0%,1%{transform:translateX(312px)}13%,to{transform:none}}
+@keyframes l-caret{0%,1%{opacity:1;transform:translateX(-312px)}13%,14.500%{opacity:1;transform:none}14.510%,to{opacity:0;transform:none}}
+@keyframes l-doc{0%,95%{opacity:1}98%,to{opacity:0}}
+@keyframes l-card{0%,14%{opacity:0;transform:translateY(-16px)}16%,26%{opacity:1;transform:none}27%,to{opacity:0;transform:none}}
+@keyframes l-chat{0%,25.500%{opacity:0;transform:translateY(18px)}27.500%,79.500%{opacity:1;transform:none}81.500%,to{opacity:0;transform:translateY(18px)}}
+@keyframes l-typed{0%,38%{transform:none;animation-timing-function:steps(18)}50%,to{transform:translateX(120px)}}
+@keyframes l-reply{0%,57%{opacity:1}57.500%,to{opacity:0}}
+@keyframes l-mine{0%,57%{opacity:0;transform:translateY(14px)}59%,to{opacity:1;transform:none}}
+@keyframes l-back{0%,65%{opacity:0;transform:translateY(14px)}67%,to{opacity:1;transform:none}}
 
 /* demo: a phone of 270 x 580, scaled by --s */
 .demo{background:var(--pale)}

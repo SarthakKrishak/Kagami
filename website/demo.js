@@ -2,6 +2,9 @@
 window.va ||= (...what) => (window.vaq ||= []).push(what);
 document.querySelectorAll('a[download]').forEach((a) => a.addEventListener('click', () => window.va('pageview', { path: '/download' })));
 
+// The picture at the top moves only while it is in sight.
+new IntersectionObserver(([e]) => e.target.classList.toggle('rest', !e.isIntersecting)).observe(document.querySelector('#live'));
+
 // The demo: a phone in Kagami's window.
 {
   const $ = (s, root = document) => root.querySelector(s);
