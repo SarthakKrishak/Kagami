@@ -1,3 +1,7 @@
+// Counts visits and downloads, without cookies (Vercel Web Analytics). The app itself never does this.
+window.va ||= (...what) => (window.vaq ||= []).push(what);
+document.querySelectorAll('a[download]').forEach((a) => a.addEventListener('click', () => window.va('pageview', { path: '/download' })));
+
 // The clickable demo: two phones that always show the same thing.
 {
   const $ = (s, root = document) => root.querySelector(s);
@@ -106,6 +110,7 @@
     $$('.grid button', desk).forEach((b) => { b.tabIndex = -1; });
   }
   grid();
+  $$('[data-art]').forEach((e) => { e.innerHTML = photos[e.dataset.art][1]; });
 
   // ---- Messages ----
 
@@ -190,6 +195,8 @@
     if (now === 'here' || now === 'phone') { if (state.call === 'ring') state.since = Date.now(); done('call'); }
     state.call = now;
     state.muted = false;
+    if (now === 'here') tell('On the PC', "You're talking through the PC. Mute, hand the call to the phone, or hang up.");
+    if (now === 'phone') tell('On the phone', 'The call is on the phone. Click “Talk here” to move it to the PC.');
     if (!now && state.view === 'call') go(before);
     callWords();
   }
@@ -218,6 +225,7 @@
   }
   toast.addEventListener('click', () => {
     toast.hidden = true;
+    clearTimeout(toastTimer);
     if (win.classList.contains('closed')) show(true);
     go('messages');
   });
@@ -512,11 +520,26 @@
 
   // ---- Things to try ----
 
+  const hints = {
+    reply: ['Real keyboard', 'Type an answer to Maya and press Enter.'],
+    call: ['Your phone is ringing', 'Click the green button above the window to answer on the PC.'],
+    drop: ['Files to the phone', 'The photo lands in the phone\'s Downloads. You can also drag it there yourself.'],
+    get: ['Files from the phone', 'Click the photos you want, then “Save to this PC”.'],
+    notice: ['Notifications', 'A message for your phone shows up on the PC. Click it to open the app.'],
+    play: ['Sound', "The phone's sound plays on your PC. The keys at the edge of the phone change the volume."],
+    sketch: ['Your mouse is a finger', 'Draw on either phone.'],
+    turn: ['Sideways', 'One click, even if auto-rotate is off on the phone.'],
+    full: ['Full screen', 'Press Esc to leave.'],
+    dark: ['Private', 'The real phone is dark and still works in the window.'],
+  };
+  function tell(title, text) {
+    $('#trytitle').textContent = title;
+    $('#hint').textContent = text;
+  }
   const left = new Set($$('[data-try]').map((b) => b.dataset.try));
   function done(what) {
-    if (!left.delete(what)) return;
+    if (tour || !left.delete(what)) return;
     $(`[data-try=${what}]`).classList.add('done');
-    if (!left.size) $('#trytitle').textContent = "That's all of it.";
   }
   const tries = {
     call: () => state.call || call('ring'),
@@ -530,14 +553,125 @@
     turn() { if (!state.turned && !['photo', 'photos', 'music'].includes(state.view)) actions.photo(0); rotate(); },
     full: () => full(true),
   };
-  $$('[data-try]').forEach((b) => b.addEventListener('click', () => {
+  function ready() {
     if (win.classList.contains('closed')) show(true);
     each((s) => s.classList.remove('asleep'));
     showFiles(false);
-    const r = win.getBoundingClientRect();
-    if (r.top < 0 || r.bottom > innerHeight + 120) win.scrollIntoView({ block: 'center' });
-    tries[b.dataset.try](b);
-  }));
+  }
+  /** Brings the demo into sight, with the line that explains it if there is room. */
+  function look() {
+    const top = demo.getBoundingClientRect().top - 8, end = $('.try p').getBoundingClientRect().bottom + 16;
+    if (top >= 0 && end <= innerHeight) return;
+    scrollTo({ top: scrollY + (end - top <= innerHeight ? end - innerHeight : top) });
+  }
+  function attempt(what, from) {
+    stopTour();
+    ready();
+    look();
+    if (what !== 'call') call('');
+    tell(...hints[what]);
+    tries[what](from);
+  }
+  $$('[data-try]').forEach((b) => b.addEventListener('click', () => attempt(b.dataset.try, b)));
+  $$('[data-show]').forEach((b) => b.addEventListener('click', () => { look(); setTimeout(() => attempt(b.dataset.show, b), 700); }));
+
+  // ---- The tour: a pointer that uses the demo by itself, until someone else does ----
+
+  const cursor = $('#cursor');
+  let tour = 0;
+  const tourButtons = (text) => $$('[data-tour]').forEach((b) => { b.classList.toggle('on', !!tour); $('span', b).textContent = text; });
+  function stopTour() {
+    if (!tour) return;
+    tour = 0;
+    cursor.setAttribute('hidden', '');
+    tourButtons('Watch it work');
+  }
+  async function startTour() {
+    const mine = tour = Date.now();
+    const pause = (ms) => new Promise((go, stop) => setTimeout(() => (mine === tour ? go() : stop('stopped')), ms));
+    const move = (x, y) => { const r = demo.getBoundingClientRect(); cursor.style.transform = `translate(${x - r.left}px,${y - r.top}px)`; };
+    const press = async (el) => {
+      const r = el.getBoundingClientRect();
+      move(r.left + r.width / 2, r.top + r.height / 2);
+      await pause(750);
+      cursor.classList.add('tap');
+      el.click();
+      setTimeout(() => cursor.classList.remove('tap'), 160);
+      await pause(250);
+    };
+    const step = (what, text) => { ready(); tell(hints[what][0], text); };
+    tourButtons('Stop');
+    ready();
+    look();
+    call('');
+    if (state.dark) dark(false);
+    if (state.turned) rotate();
+    go('home');
+    const w = win.getBoundingClientRect();
+    move(w.left + w.width * 0.7, w.bottom - 60);
+    cursor.removeAttribute('hidden');
+    try {
+      await pause(700);
+      step('call', 'Someone is calling. Answer on the PC, and leave the phone where it is.');
+      call('ring');
+      await pause(1700);
+      await press($('.bar [data-do=answer]'));
+      tell('On the PC', "Talk through the PC's microphone and speakers.");
+      await pause(2300);
+      await press($('.bar [data-do=hangup]'));
+      await pause(500);
+      step('notice', "New messages appear in the corner of your PC's screen. One click opens them.");
+      state.notices = true;
+      $('[data-win=notices]').setAttribute('aria-pressed', true);
+      notice();
+      await pause(1700);
+      await press(toast);
+      step('reply', 'Answer with your keyboard, at full speed.');
+      await pause(500);
+      for (const c of 'On my way, with the photo!') {
+        each((s) => { $('input', s).value += c; });
+        await pause(45);
+      }
+      await press($('[data-do=send]', live));
+      await pause(1700);
+      step('get', "Pick photos from the phone, and they're in your PC's Downloads.");
+      showFiles(true);
+      await pause(900);
+      await press($$('.rows button', files)[0]);
+      await press($$('.rows button', files)[2]);
+      await press($('.save', files));
+      await pause(1500);
+      step('drop', 'The other way works too: drop a file on the window.');
+      const a = lakeFile.getBoundingClientRect();
+      move(a.left + a.width / 2, a.top + a.height / 2);
+      await pause(800);
+      const b = win.getBoundingClientRect();
+      move(b.left + b.width / 2, b.top + b.height / 2);
+      fly();
+      await pause(2000);
+      step('turn', hints.turn[1]);
+      await press($$('.grid button', live)[0]);
+      await press($('.bar-main [data-win=menu]'));
+      await press($('.tiles [data-win=rotate]'));
+      await pause(1900);
+      rotate();
+      go('home');
+      await pause(500);
+      step('dark', 'Keep the real phone dark. It still works in the window.');
+      dark(true);
+      await pause(2400);
+      dark(false);
+      tell("That's Kagami", 'Now try it yourself: click either phone, or pick something here.');
+    } catch (e) {
+      if (e !== 'stopped') throw e;
+      return;
+    }
+    stopTour();
+  }
+  $$('[data-tour]').forEach((b) => b.addEventListener('click', () => { if (tour) stopTour(); else startTour(); }));
+  demo.addEventListener('pointerdown', stopTour, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') stopTour(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) stopTour(); });
 
   // ---- Clock and size ----
 
@@ -565,7 +699,7 @@
       const s = Math.min(0.95, (demo.clientWidth - 14 - 104) / 290);
       set(s, Math.min(0.4, 90 / 270));
     } else {
-      const s = Math.max(0.78, Math.min(1, (innerHeight - 262) / 600));
+      const s = Math.max(0.78, Math.min(1, (innerHeight - 300) / 600));
       set(s, s * 0.72);
     }
     if (!wide()) return;
