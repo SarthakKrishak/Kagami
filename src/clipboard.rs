@@ -69,6 +69,11 @@ unsafe fn number(hwnd: HWND, format: u32) -> Option<u32> {
     n
 }
 
+/// The phone takes no more text than this, in bytes. Reading twice as much is enough whatever the text holds: every
+/// unit gives at least one byte, and only line breaks shrink, from two to one.
+const TEXT_MAX: usize = 1 << 18;
+
+/// The copied text, or its beginning if it is huge.
 pub fn get(hwnd: HWND) -> Option<String> {
     unsafe {
         IsClipboardFormatAvailable(CF_UNICODETEXT).ok()?;
@@ -78,7 +83,7 @@ pub fn get(hwnd: HWND) -> Option<String> {
         if p.is_null() {
             return None;
         }
-        let text = std::slice::from_raw_parts(p, GlobalSize(mem) / 2);
+        let text = std::slice::from_raw_parts(p, (GlobalSize(mem) / 2).min(2 * TEXT_MAX));
         let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
         let s = String::from_utf16_lossy(&text[..end]).replace("\r\n", "\n");
         let _ = GlobalUnlock(mem);
@@ -130,11 +135,14 @@ pub fn files(hwnd: HWND) -> Vec<PathBuf> {
     }
 }
 
+pub fn has_picture() -> bool {
+    unsafe { IsClipboardFormatAvailable(CF_BITMAP) }.is_ok()
+}
+
 /// A copied picture, such as a screenshot, as a PNG file.
-pub fn picture(hwnd: HWND) -> Option<Vec<u8>> {
+pub fn picture() -> Option<Vec<u8>> {
     unsafe {
-        IsClipboardFormatAvailable(CF_BITMAP).ok()?;
-        let _open = Open::new(hwnd)?;
+        let _open = Open::new(HWND::default())?;
         let bitmap = HBITMAP(GetClipboardData(CF_BITMAP).ok()?.0);
         png(bitmap).inspect_err(|e| crate::log!("picture from the clipboard: {e}")).ok()
     }
@@ -192,6 +200,20 @@ mod tests {
     use super::*;
     use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+
+    #[test]
+    fn a_full_screen_fits_the_small_stack_of_a_helper_thread() {
+        let work = || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let pixels = vec![0x00FF8000u32; 2560 * 1440];
+            let bitmap = CreateBitmap(2560, 1440, 1, 32, Some(pixels.as_ptr() as _));
+            let png = png(bitmap).unwrap();
+            let _ = DeleteObject(bitmap.into());
+            png.len()
+        };
+        let thread = std::thread::Builder::new().stack_size(256 << 10).spawn(work).unwrap();
+        assert!(thread.join().unwrap() > 1000);
+    }
 
     #[test]
     fn a_copied_picture_becomes_a_png() {

@@ -64,6 +64,12 @@ fn connect() -> io::Result<TcpStream> {
     Ok(s)
 }
 
+/// Whether an adb server is there. When none is, Windows keeps knocking for two seconds before it says so, but a server
+/// on the same PC answers at once.
+fn running() -> bool {
+    TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port())), Duration::from_millis(300)).is_ok()
+}
+
 /// Whether adb looks for phones on the local network. Only phones paired by QR code need that, and it
 /// makes Windows Firewall ask about adb.exe, so it stays off until someone pairs that way.
 static SEARCH_NETWORK: AtomicBool = AtomicBool::new(false);
@@ -91,7 +97,7 @@ pub fn search_network(before_restart: impl FnOnce()) -> io::Result<bool> {
     before_restart();
     kill_server();
     let begin = Instant::now();
-    while connect().is_ok() && begin.elapsed() < Duration::from_secs(3) {
+    while running() && begin.elapsed() < Duration::from_secs(3) {
         std::thread::sleep(Duration::from_millis(50));
     }
     ensure_server()
@@ -100,7 +106,7 @@ pub fn search_network(before_restart: impl FnOnce()) -> io::Result<bool> {
 /// Starts the adb server if none is running. Returns true if this call started it.
 pub fn ensure_server() -> io::Result<bool> {
     let _one_at_a_time = STARTING.lock().unwrap();
-    if connect().is_ok() {
+    if running() {
         return Ok(false);
     }
     let dir = adb_dir();
@@ -151,6 +157,16 @@ fn request(s: &mut (impl Read + Write), req: &str) -> io::Result<()> {
     }
 }
 
+/// What went wrong, for people to read. Windows and Rust describe a broken connection in their own terms.
+pub fn plain(e: &io::Error) -> String {
+    use io::ErrorKind::*;
+    match e.kind() {
+        UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe => "The phone closed the connection.".into(),
+        TimedOut | WouldBlock => "The phone stopped answering.".into(),
+        _ => e.to_string(),
+    }
+}
+
 /// Runs a host command that answers with one block of text.
 pub fn host(req: &str) -> io::Result<String> {
     let mut s = connect()?;
@@ -193,6 +209,12 @@ fn packet(s: &mut TcpStream, id: &[u8; 4], n: u32, body: &[u8]) -> io::Result<()
     s.write_all(&b)
 }
 
+/// The phone's own serial number, which stays the same whichever way it is connected. Empty if it doesn't tell.
+pub fn identity(serial: &str) -> io::Result<String> {
+    let said = exec(serial, "getprop ro.serialno")?;
+    Ok(String::from_utf8_lossy(&said).trim().chars().filter(char::is_ascii_graphic).take(64).collect())
+}
+
 /// Whether something with this path is on the phone.
 pub fn exists(serial: &str, remote: &str) -> io::Result<bool> {
     let mut s = open(serial, "sync:")?;
@@ -233,6 +255,18 @@ impl Pace {
     }
 }
 
+/// Whether the other side said something that nobody has read yet, or hung up.
+fn spoke(s: &TcpStream) -> io::Result<bool> {
+    s.set_nonblocking(true)?;
+    let seen = s.peek(&mut [0; 1]);
+    s.set_nonblocking(false)?;
+    match seen {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// Copies data to a file on the phone, creating folders as needed. `progress` receives the number of bytes
 /// sent so far. A `gentle` copy leaves room for taps and the picture.
 pub fn push(
@@ -242,29 +276,41 @@ pub fn push(
     gentle: bool,
     mut progress: impl FnMut(u64),
 ) -> io::Result<()> {
-    let mut pace = if gentle { Pace::new(serial) } else { None };
     let mut s = open(serial, "sync:")?;
     // A phone that stopped answering must not hold up whatever is to be sent after this.
     s.set_write_timeout(Some(Duration::from_secs(60)))?;
     s.set_read_timeout(Some(Duration::from_secs(120)))?;
     let target = format!("{remote},{}", 0o100644);
     packet(&mut s, b"SEND", target.len() as u32, target.as_bytes())?;
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut total = 0;
-    loop {
-        let n = data.read(&mut buf)?;
+    let mut buf = vec![0u8; 8 + (64 << 10)]; // "DATA", the length, and a piece
+    buf[..4].copy_from_slice(b"DATA");
+    let (mut pace, mut pieces, mut total) = (None, 0u64, 0);
+    let refused = loop {
+        let n = data.read(&mut buf[8..])?;
         if n == 0 {
-            break;
+            break false;
         }
-        packet(&mut s, b"DATA", n as u32, &buf[..n])?;
+        pieces += 1;
+        // A file of one piece can't crowd anything out.
+        if gentle && pieces == 2 {
+            pace = Pace::new(serial);
+        }
+        buf[4..8].copy_from_slice(&(n as u32).to_le_bytes());
+        s.write_all(&buf[..8 + n])?;
+        // Before the end, the phone only says something if it can't go on, for example because it is full.
+        if spoke(&s)? {
+            break true;
+        }
         if pace.as_mut().is_some_and(|p| p.step().is_err()) {
             pace = None; // the copy itself still says whether it works
         }
         total += n as u64;
         progress(total);
-    }
+    };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
-    packet(&mut s, b"DONE", now, &[])?;
+    if !refused {
+        packet(&mut s, b"DONE", now, &[])?;
+    }
 
     let mut head = [0u8; 8];
     s.read_exact(&mut head)?;
@@ -505,6 +551,84 @@ mod tests {
     fn nothing_escapes_the_quotes() {
         assert_eq!(quote("a b"), "'a b'");
         assert_eq!(quote("x'; reboot; '"), r"'x'\''; reboot; '\'''");
+    }
+
+    /// Stands in for adb and a phone that is full after `room` bytes. Tells what was asked for and how much arrived.
+    fn little_phone(listener: std::net::TcpListener, room: usize, tell: std::sync::mpsc::Sender<(String, usize)>) {
+        for mut s in listener.incoming().flatten() {
+            let tell = tell.clone();
+            std::thread::spawn(move || -> io::Result<()> {
+                read_block(&mut s)?; // which phone
+                s.write_all(b"OKAY")?;
+                let service = read_block(&mut s)?;
+                s.write_all(b"OKAY")?;
+                if service.contains("serialno") {
+                    return s.write_all(b"R5CT 1\r\n");
+                }
+                if service != "sync:" {
+                    let _ = tell.send((service, 0));
+                    let mut b = [0; 16];
+                    loop {
+                        match s.read(&mut b)? {
+                            0 => return Ok(()),
+                            n => s.write_all(&b[..n])?,
+                        }
+                    }
+                }
+                let (mut got, mut full) = (0, false);
+                loop {
+                    let mut head = [0u8; 8];
+                    if s.read_exact(&mut head).is_err() {
+                        break;
+                    }
+                    let n = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+                    if &head[..4] == b"DONE" {
+                        if !full {
+                            s.write_all(b"OKAY\0\0\0\0")?;
+                        }
+                        break;
+                    }
+                    s.read_exact(&mut vec![0; n])?;
+                    got += if &head[..4] == b"DATA" { n } else { 0 };
+                    if got > room && !std::mem::replace(&mut full, true) {
+                        s.write_all(b"FAIL\x07\0\0\0no room")?;
+                    }
+                }
+                let _ = tell.send((service, got));
+                Ok(())
+            });
+        }
+    }
+
+    #[test]
+    fn copying_to_the_phone() {
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        std::env::set_var("ANDROID_ADB_SERVER_PORT", listener.local_addr().unwrap().port().to_string());
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || little_phone(listener, 4 << 20, tell));
+        let next = || told.recv_timeout(Duration::from_secs(10)).unwrap();
+
+        // A small file needs nothing but the copy itself.
+        push("x", &[1u8; 60_000][..], "/sdcard/a", true, |_| {}).unwrap();
+        assert_eq!(next(), ("sync:".into(), 60_000));
+        // A larger one is sent at a pace that leaves room for taps.
+        let mut last = 0;
+        push("x", &vec![1u8; 1_000_000][..], "/sdcard/b", true, |n| last = n).unwrap();
+        assert_eq!((next(), next(), last), (("exec:cat".into(), 0), ("sync:".into(), 1_000_000), 1_000_000));
+        // A phone that is full says so long before the end, and in its own words.
+        let e = push("x", io::repeat(1).take(1 << 30), "/sdcard/c", true, |_| {}).unwrap_err();
+        assert_eq!((e.to_string().as_str(), next().0.as_str()), ("no room", "exec:cat"));
+        let sent = next().1;
+        assert!(sent < 8 << 20, "sent {sent} bytes in vain");
+
+        assert!(running());
+        assert_eq!(identity("x").unwrap(), "R5CT1");
+    }
+
+    #[test]
+    fn errors_are_put_plainly() {
+        assert_eq!(plain(&io::ErrorKind::UnexpectedEof.into()), "The phone closed the connection.");
+        assert_eq!(plain(&err("no room")), "no room");
     }
 
     #[test]

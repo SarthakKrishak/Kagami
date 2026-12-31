@@ -9,7 +9,7 @@ use crate::mic;
 use crate::session::{invalid, spawn, Event, Mailbox};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,6 +44,8 @@ struct Shared {
     socket: Mutex<Option<TcpStream>>,
     talk: Mutex<Option<Talk>>,
     muted: Arc<AtomicBool>,
+    /// How often this PC asked to talk without an answer so far. The phone alone can't turn on the microphone.
+    asked: AtomicU32,
 }
 
 /// The PC's part in a call.
@@ -95,6 +97,11 @@ impl Link {
     /// Takes part in the call from this PC, or hands it back to the phone.
     pub fn talk(&self, on: bool) {
         self.mute(false);
+        if on {
+            self.shared.asked.fetch_add(1, Ordering::Relaxed);
+        } else {
+            self.shared.asked.store(0, Ordering::Relaxed);
+        }
         self.say(b'T', &[on as u8]);
     }
 
@@ -176,6 +183,11 @@ fn run(serial: &str, tx: Sender<Say>, rx: Receiver<Say>, shared: &Arc<Shared>, m
             }
             b'R' => {
                 let on = b.iter().any(|v| *v != 0);
+                let talking = shared.talk.lock().unwrap().is_some();
+                if !answered(&shared.asked, on, talking) {
+                    crate::log!("the phone started to talk, but nobody here asked for it");
+                    continue;
+                }
                 *shared.talk.lock().unwrap() = (on && !shared.stop.load(Ordering::Relaxed)).then(|| begin(&tx, shared, mail));
                 mail.post(Event::Talking(on));
             }
@@ -188,6 +200,17 @@ fn run(serial: &str, tx: Sender<Say>, rx: Receiver<Say>, shared: &Arc<Shared>, m
             _ => {}
         }
     }
+}
+
+/// Takes note of the phone's answer to a request to talk, which is a yes or a no each time. When a talk that was going
+/// on ends, that is no answer. Returns false for a yes that nobody asked for.
+fn answered(asked: &AtomicU32, yes: bool, talking: bool) -> bool {
+    if !yes && talking {
+        return true;
+    }
+    let waiting = asked.load(Ordering::Relaxed);
+    let expected = waiting > 0 && asked.compare_exchange(waiting, waiting - 1, Ordering::Relaxed, Ordering::Relaxed).is_ok();
+    expected || !yes
 }
 
 /// Turns on the microphone and the speakers for a call.
@@ -289,6 +312,22 @@ mod tests {
         assert_eq!(read_message(&mut from).unwrap().0, b'H');
         let left: Vec<u8> = std::iter::from_fn(|| read_message(&mut from).ok()).map(|m| m.1[0]).collect();
         assert_eq!(left, (20..30).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_microphone_needs_a_click_here() {
+        let asked = AtomicU32::new(0);
+        assert!(!answered(&asked, true, false), "the phone alone");
+        // A click, and a second request because the call changed meanwhile: yes, end of the first, yes.
+        asked.store(2, Ordering::Relaxed);
+        assert!(answered(&asked, true, false) && answered(&asked, false, true) && answered(&asked, true, false));
+        assert!(!answered(&asked, true, true), "both are used up");
+        // A no uses up its request as well.
+        asked.store(1, Ordering::Relaxed);
+        assert!(answered(&asked, false, false) && !answered(&asked, true, false));
+        // The end of a talk that nobody waits for changes nothing.
+        assert!(answered(&asked, false, true) && answered(&asked, false, false));
+        assert_eq!(asked.load(Ordering::Relaxed), 0);
     }
 
     #[test]

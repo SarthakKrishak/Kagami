@@ -60,7 +60,10 @@ pub enum Event {
     UpdateProgress(u32),
     /// Path of the program that now is the new version.
     Updated(Result<PathBuf, String>),
-    Wireless(String),
+    /// The phone's address on Wi-Fi, and its own serial number.
+    Wireless { addr: String, id: String },
+    /// Serial number of a phone on Wi-Fi that so far was known by its address only.
+    Identity { session: u32, id: String },
     /// From Kagami's program on the phone; see link.rs.
     Call { state: CallState, can_talk: bool },
     /// The PC now takes part in the call, or no longer.
@@ -97,7 +100,7 @@ pub fn next_event() -> Option<Event> {
     EVENTS.lock().unwrap().pop_front()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Options {
     pub quality: Quality,
     pub audio: bool,
@@ -107,6 +110,10 @@ pub struct Options {
     pub careful: u8,
     /// Undo a rotation that a broken connection left behind.
     pub upright: bool,
+    /// Leave a copy of the server on the phone for the link, which deletes it.
+    pub copy: bool,
+    /// For the phone at the remembered Wi-Fi address: the serial number it must have. Empty if that isn't known yet.
+    pub known_as: Option<String>,
 }
 
 #[derive(Default)]
@@ -154,10 +161,10 @@ impl Session {
     pub fn start(id: u32, device: Device, opts: Options, gfx: Arc<Mutex<Gfx>>, mail: Mailbox) -> Session {
         let (tx, rx) = channel();
         let shared = Arc::new(Shared::default());
-        let run = Run { id, serial: device.serial.clone(), opts, gfx, mail, shared: shared.clone() };
         if opts.screen_off {
             let _ = tx.send(Msg::SetDisplayPower(false));
         }
+        let run = Run { id, serial: device.serial.clone(), opts, gfx, mail, shared: shared.clone() };
         let _ = thread::Builder::new().name("video".into()).spawn(move || {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -170,7 +177,7 @@ impl Session {
             let told = run.shared.last_error.lock().unwrap().take();
             let told = told.filter(|(at, _)| at.elapsed() < STILL_MATTERS).map(|(_, what)| what);
             let by_phone = told.is_some();
-            let reason = result.err().filter(|_| !stopped).map(|e| told.unwrap_or_else(|| e.to_string()));
+            let reason = result.err().filter(|_| !stopped).map(|e| told.unwrap_or_else(|| adb::plain(&e)));
             crate::log!("session {id} ended: {reason:?}");
             mail.post(Event::Ended { session: id, reason, by_phone });
             unsafe { CoUninitialize() };
@@ -220,15 +227,39 @@ fn random_u32() -> u32 {
 }
 
 impl Run {
+    /// In another network, something else may answer at the remembered address. It must not get what is typed and
+    /// copied here.
+    fn check_identity(&self) -> io::Result<()> {
+        let Some(known) = &self.opts.known_as else { return Ok(()) };
+        if known.is_empty() {
+            let id = adb::identity(&self.serial).unwrap_or_default();
+            if !id.is_empty() {
+                self.mail.post(Event::Identity { session: self.id, id });
+            }
+        } else if *known != adb::identity(&self.serial)? {
+            let what = "Another device now has the Wi-Fi address that your phone had. Connect the phone with its cable, \
+                        then switch to Wi-Fi again.";
+            self.shared.went_wrong(what);
+            return Err(io::Error::other(what));
+        }
+        Ok(())
+    }
+
     fn go(&self, rx: Receiver<Msg>) -> io::Result<()> {
         let begin = Instant::now();
-        adb::push(&self.serial, adb::PHONE_SERVER, SERVER_PATH, false, |_| {})?;
+        // Both at once, as every question takes a while over Wi-Fi.
+        thread::scope(|s| {
+            let same = s.spawn(|| self.check_identity());
+            adb::push(&self.serial, adb::PHONE_SERVER, SERVER_PATH, false, |_| {})?;
+            same.join().unwrap()
+        })?;
 
         let scid = random_u32() & 0x7fff_ffff;
         let careful = self.opts.careful;
         let quality = if careful > 0 { Quality::Light } else { self.opts.quality };
         let (max_size, bit_rate) = quality.params();
         let recover = if self.opts.upright { format!("[ -f {TURNED} ] && . {TURNED}; ") } else { String::new() };
+        let copy = if self.opts.copy { format!("cp {SERVER_PATH} {BASE}; ") } else { String::new() };
         let extra = match careful {
             0 => "keep_active=true",
             1 => "",
@@ -238,7 +269,7 @@ impl Run {
             }
         };
         let cmd = format!(
-            "shell:{recover}cp {SERVER_PATH} {BASE}; CLASSPATH={SERVER_PATH} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} \
+            "shell:{recover}{copy}CLASSPATH={SERVER_PATH} app_process / com.genymobile.scrcpy.Server {SERVER_VERSION} \
              scid={scid:08x} log_level=info tunnel_forward=true send_dummy_byte=false \
              max_size={max_size} video_bit_rate={bit_rate} max_fps={} audio={} audio_codec=raw {extra}",
             if careful > 0 { 30 } else { self.opts.fps },
@@ -691,7 +722,7 @@ pub fn send_files(serial: String, files: Vec<PathBuf>, tx: Sender<Msg>, mail: Ma
             let name = name_of(&app);
             let text = install(&serial, &app, &name, mail).unwrap_or_else(|e| {
                 crate::log!("installing: {e}");
-                format!("Couldn't install {name}: {e}")
+                format!("Couldn't install {name}: {}", adb::plain(&e))
             });
             mail.post(Event::Toast(text));
         }
@@ -704,9 +735,19 @@ pub fn send_files(serial: String, files: Vec<PathBuf>, tx: Sender<Msg>, mail: Ma
     });
 }
 
-/// Copies a picture from the clipboard to the phone.
-pub fn send_picture(serial: String, name: String, png: Vec<u8>, tx: Sender<Msg>, mail: Mailbox) {
+/// Copies the picture on the clipboard to the phone.
+pub fn send_picture(serial: String, name: String, tx: Sender<Msg>, mail: Mailbox) {
     spawn("files", move || {
+        // First of all, because by the time it is this one's turn, something else may have been copied.
+        let picture = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let picture = crate::clipboard::picture();
+            CoUninitialize();
+            picture
+        };
+        let Some(png) = picture else {
+            return mail.post(Event::Toast("Couldn't read the copied picture".into()));
+        };
         let _turn = SENDING.lock().unwrap();
         deliver(&serial, vec![Parcel { name, data: Data::Memory(png) }], &tx, mail);
     });
@@ -762,7 +803,7 @@ fn deliver(serial: &str, parcels: Vec<Parcel>, tx: &Sender<Msg>, mail: Mailbox) 
             }
             Err(e) => {
                 crate::log!("sending: {e}");
-                problem.get_or_insert(e.to_string());
+                problem.get_or_insert(adb::plain(&e));
             }
         }
     }
@@ -841,7 +882,7 @@ pub fn show_on_phone(serial: String, link: Option<String>, mail: Mailbox) {
         let text = match adb::shell(&serial, &format!("am start -a {what}")) {
             Ok(out) if out.contains("Error") => "The phone has no app for that".to_string(),
             Ok(_) => return,
-            Err(e) => e.to_string(),
+            Err(e) => adb::plain(&e),
         };
         mail.post(Event::Toast(text));
     });
@@ -862,7 +903,7 @@ pub fn screenshot(serial: String, folder: PathBuf, file: String, mail: Mailbox) 
         };
         mail.post(Event::Toast(match save() {
             Ok(()) => "Screenshot saved to Pictures".into(),
-            Err(e) => format!("Screenshot failed: {e}"),
+            Err(e) => format!("Screenshot failed: {}", adb::plain(&e)),
         }));
     });
 }
@@ -870,7 +911,9 @@ pub fn screenshot(serial: String, folder: PathBuf, file: String, mail: Mailbox) 
 /// Switches a USB-connected phone to Wi-Fi.
 pub fn go_wireless(serial: String, mail: Mailbox) {
     spawn("go-wireless", move || {
-        let attempt = || -> io::Result<String> {
+        let attempt = || -> io::Result<(String, String)> {
+            // The cable leaves no doubt which phone this is.
+            let id = adb::identity(&serial).unwrap_or_default();
             let ip = find_ip(&adb::shell(&serial, "ip -f inet addr show")?)
                 .ok_or_else(|| io::Error::other("connect the phone to Wi-Fi first"))?;
             adb::open(&serial, "tcpip:5555")?.read_to_end(&mut Vec::new())?;
@@ -878,14 +921,14 @@ pub fn go_wireless(serial: String, mail: Mailbox) {
             for _ in 0..6 {
                 thread::sleep(Duration::from_millis(1000));
                 if connect_wifi(&addr) {
-                    return Ok(addr);
+                    return Ok((addr, id));
                 }
             }
             Err(io::Error::other("the PC can't reach the phone over Wi-Fi"))
         };
         mail.post(match attempt() {
-            Ok(addr) => Event::Wireless(addr),
-            Err(e) => Event::Toast(format!("Wi-Fi: {e}")),
+            Ok((addr, id)) => Event::Wireless { addr, id },
+            Err(e) => Event::Toast(format!("Wi-Fi: {}", adb::plain(&e))),
         });
     });
 }

@@ -180,6 +180,8 @@ struct App {
     /// The app whose notification was shown last. Clicking that opens it.
     noticed: Option<String>,
     files: Option<Panel>,
+    /// Number of the last list of files. Late answers to an earlier one carry another.
+    list_id: u32,
     saving: Option<Saving>,
     /// What was copied last, and how that went.
     saved: (Vec<PathBuf>, String),
@@ -326,7 +328,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
         if let Some(what) = notify::tray_event(lp.0) {
             notify::to_front(hwnd);
             if what == Tray::Notification {
-                APP.with(|a| a.borrow_mut().as_mut().map(App::open_noticed));
+                APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(App::open_noticed)));
             }
         }
         return LRESULT(0);
@@ -358,12 +360,12 @@ fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, f: fn(&mut App, u32, W
 /// Lets the user choose files to send. The picker runs its own message loop, so the app must not be borrowed.
 fn pick_files(hwnd: HWND) {
     let ready = APP.with(|a| {
-        a.borrow_mut().as_mut().is_some_and(|app| {
+        a.try_borrow_mut().ok().is_some_and(|mut a| a.as_mut().is_some_and(|app| {
             if app.video.is_none() {
                 app.show_toast("Connect a phone first".into());
             }
             app.video.is_some()
-        })
+        }))
     });
     if !ready {
         return;
@@ -389,7 +391,7 @@ fn pick_files(hwnd: HWND) {
     // Cancelling the picker is an error too, and needs no answer.
     if let Ok(files) = choose() {
         APP.with(|a| {
-            if let Some(app) = a.borrow_mut().as_mut() {
+            if let Some(app) = a.try_borrow_mut().ok().as_mut().and_then(|a| a.as_mut()) {
                 app.send(files);
             }
         });
@@ -489,6 +491,7 @@ impl App {
             waiting: Vec::new(),
             noticed: None,
             files: None,
+            list_id: 0,
             saving: None,
             saved: (Vec::new(), String::new()),
             hover: Hit::Nothing,
@@ -986,7 +989,8 @@ impl App {
             self.paint_body();
             self.paint_bar();
         }
-        self.gfx.lock().unwrap().show_video(self.card.is_none());
+        let shown = self.gfx.lock().unwrap().show_video(self.card.is_none());
+        self.check(shown);
         self.update_bar();
         self.sync_menu();
     }
@@ -1046,12 +1050,15 @@ impl App {
             if ok { mode.dmDisplayFrequency.clamp(30, 120) } else { 60 }
         };
         let opts = Options {
-            quality: self.eased.unwrap_or(self.cfg.quality),
+            // Only slow Wi-Fi lowers it, so a cable gets what was chosen.
+            quality: self.eased.filter(|_| d.wireless()).unwrap_or(self.cfg.quality),
             audio: self.cfg.audio,
             screen_off: self.cfg.screen_off,
             fps,
             careful: self.careful,
             upright: self.turn.is_none(),
+            copy: self.link.as_ref().is_none_or(|l| l.serial != d.serial),
+            known_as: (d.serial == self.cfg.wifi).then(|| self.cfg.wifi_id.clone()),
         };
         log!("connecting to {} at up to {fps} fps", if d.wireless() { "a phone on Wi-Fi" } else { "a phone on USB" });
         self.screen_dark = self.cfg.screen_off;
@@ -1240,9 +1247,15 @@ impl App {
                 self.blocked = !std::mem::replace(&mut self.blocked_told, true);
                 self.refresh_card();
             }
-            Event::Wireless(addr) => {
+            Event::Identity { session, id } => {
+                if self.session.as_ref().is_some_and(|s| s.id == session && s.device.serial == self.cfg.wifi) {
+                    self.cfg.wifi_id = id;
+                    self.cfg.save();
+                }
+            }
+            Event::Wireless { addr, id } => {
                 self.show_toast("Now on Wi-Fi. You can unplug the cable.".into());
-                self.cfg.wifi = addr.clone();
+                (self.cfg.wifi, self.cfg.wifi_id) = (addr.clone(), id);
                 self.cfg.save();
                 self.chosen = Some(addr);
                 self.forgive();
@@ -1321,6 +1334,10 @@ impl App {
             self.link_id += 1;
             self.link_since = Instant::now();
             self.link = Some(Link::start(serial.clone(), self.link_id, self.mail));
+            if let Some(p) = &mut self.files {
+                p.ask_again();
+                self.refresh_files();
+            }
         }
         if !self.cfg.notices {
             self.watch = None;
@@ -1546,7 +1563,7 @@ impl App {
         self.cancel_touch();
         self.end_zoom();
         self.saved = Default::default();
-        self.files = (on && self.video.is_some()).then(|| Panel::new(self.layout.card_area()));
+        self.files = (on && self.video.is_some()).then(|| Panel::new(self.list_id, self.layout.card_area()));
         if self.files.is_some() {
             self.browse(View::Recent);
         }
@@ -1556,6 +1573,7 @@ impl App {
     fn browse(&mut self, view: View) {
         let (Some(p), Some(s)) = (&mut self.files, &self.session) else { return };
         p.go(view.clone());
+        self.list_id = p.id;
         files::load(s.device.serial.clone(), view, p.id, self.mail);
         self.refresh_files();
     }
@@ -1787,9 +1805,9 @@ impl App {
         } else if let Some(text) = clipboard::get(self.hwnd) {
             self.tell(Msg::SetClipboard { sequence: 0, paste: true, text });
         } else if let (Some(s), Some(_)) = (&self.session, self.video) {
-            if let Some(png) = clipboard::picture(self.hwnd) {
+            if clipboard::has_picture() {
                 let name = format!("Picture {}.png", timestamp());
-                send_picture(s.device.serial.clone(), name, png, s.sender(), self.mail);
+                send_picture(s.device.serial.clone(), name, s.sender(), self.mail);
                 self.show_toast("Sending the copied picture…".into());
             }
         }
@@ -2219,6 +2237,7 @@ impl App {
 
     fn reconnect(&mut self) {
         self.paused_by_user = false;
+        self.eased = None;
         self.forgive();
         self.decide();
     }

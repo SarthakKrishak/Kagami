@@ -77,7 +77,7 @@ pub fn load(serial: String, view: View, id: u32, mail: Mailbox) {
             View::Recent => recent(&serial),
             View::Folder(path) => folder(&serial, path),
         };
-        let found = found.map_err(|e| e.to_string());
+        let found = found.map_err(|e| adb::plain(&e));
         crate::log!("listing files took {:?}: {:?}", begin.elapsed(), found.as_ref().map(Vec::len));
         mail.post(Event::Files { id, found });
     });
@@ -212,11 +212,13 @@ pub fn save(serial: String, items: Vec<Item>, folder: PathBuf, mail: Mailbox) ->
                 Err(_) if stop.load(Ordering::Relaxed) => return,
                 Err(e) => {
                     crate::log!("saving a file: {e}");
-                    problem.get_or_insert(e.to_string());
+                    problem.get_or_insert(adb::plain(&e));
                 }
             }
         }
-        mail.post(Event::Saved { files: saved, of: count, problem });
+        if !stop.load(Ordering::Relaxed) {
+            mail.post(Event::Saved { files: saved, of: count, problem });
+        }
     });
     saving
 }
@@ -324,9 +326,10 @@ const AT_ONCE: usize = 4;
 const KEEP: usize = 24;
 
 impl Panel {
-    pub fn new(area: (f32, f32)) -> Panel {
+    /// `id` is that of the last list shown before; `go` counts on from there, so that late answers aren't mixed up.
+    pub fn new(id: u32, area: (f32, f32)) -> Panel {
         Panel {
-            id: 0,
+            id,
             view: View::Recent,
             items: None,
             chosen: HashSet::new(),
@@ -341,7 +344,7 @@ impl Panel {
 
     /// Empties the list for another one.
     pub fn go(&mut self, view: View) {
-        *self = Panel { id: (self.id + 1) & 0xfff, view, hover: self.hover, ..Panel::new(self.area) };
+        *self = Panel { view, hover: self.hover, ..Panel::new((self.id + 1) & 0xfff, self.area) };
     }
 
     pub fn set_area(&mut self, area: (f32, f32)) {
@@ -483,6 +486,11 @@ impl Panel {
         out
     }
 
+    /// Forgets what is still unanswered, for example because the connection to the phone was lost meanwhile.
+    pub fn ask_again(&mut self) {
+        self.asked.clear();
+    }
+
     /// Takes the answer to `wanted`. Returns whether it is for this list.
     pub fn thumbnail(&mut self, number: u32, jpeg: &[u8]) -> bool {
         let row = (number & 0xf_ffff) as usize;
@@ -616,7 +624,7 @@ mod tests {
     }
 
     fn panel(files: usize) -> Panel {
-        let mut p = Panel::new((343.0, 770.0));
+        let mut p = Panel::new(0, (343.0, 770.0));
         let file = |i: usize| Item {
             path: format!("/sdcard/DCIM/{i}.jpg"),
             name: format!("{i}.jpg"),
@@ -687,7 +695,13 @@ mod tests {
         let first = p.wanted();
         assert_eq!(first.iter().map(|w| w.0 & 0xfffff).collect::<Vec<_>>(), [1, 2, 3, 4], "none for the folder");
         assert!(p.wanted().is_empty());
+        p.ask_again();
+        assert_eq!(p.wanted(), first);
         assert!(!p.thumbnail(1, &[]), "belongs to another list");
+        let mut reopened = Panel::new(p.id, p.area);
+        reopened.go(View::Recent);
+        reopened.items = panel(100).items;
+        assert!(!reopened.wanted().is_empty() && !reopened.thumbnail(first[0].0, &[]), "meant for the list before");
         assert!(p.thumbnail(first[0].0, &[]) && !p.thumbnail(first[0].0, &[]));
         assert_eq!(p.wanted()[0].0 & 0xfffff, 5);
         for w in &first[1..] {

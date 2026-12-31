@@ -28,6 +28,8 @@ pub struct Decoder {
     coded: (u32, u32),
     stride: u32,
     ready: bool,
+    /// Memory for a picture and its size, used again for each. Only decoding on the processor needs it.
+    memory: Option<(IMFSample, u32)>,
 }
 
 pub fn startup() -> Result<()> {
@@ -67,7 +69,7 @@ impl Decoder {
             input.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_MixedInterlaceOrProgressive.0 as u32)?;
             mft.SetInputType(0, &input, 0)?;
 
-            let mut d = Decoder { mft, _manager: manager, coded: (width, height), stride: width, ready: false };
+            let mut d = Decoder { mft, _manager: manager, coded: (width, height), stride: width, ready: false, memory: None };
             d.choose_output()?;
             d.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
             d.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
@@ -116,18 +118,24 @@ impl Decoder {
         }
     }
 
+    /// Somewhere to put a picture of up to `size` bytes.
+    unsafe fn room_for(&mut self, size: u32) -> Result<IMFSample> {
+        if let Some((sample, _)) = self.memory.as_ref().filter(|m| m.1 >= size) {
+            sample.GetBufferByIndex(0)?.SetCurrentLength(0)?;
+            return Ok(sample.clone());
+        }
+        let sample = MFCreateSample()?;
+        sample.AddBuffer(&MFCreateMemoryBuffer(size)?)?;
+        self.memory = Some((sample.clone(), size));
+        Ok(sample)
+    }
+
     fn drain(&mut self, sink: &mut dyn FnMut(Frame, i64)) -> Result<()> {
         unsafe {
             loop {
                 let info = self.mft.GetOutputStreamInfo(0)?;
                 let provides = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
-                let own = if provides {
-                    None
-                } else {
-                    let s = MFCreateSample()?;
-                    s.AddBuffer(&MFCreateMemoryBuffer(info.cbSize)?)?;
-                    Some(s)
-                };
+                let own = if provides { None } else { Some(self.room_for(info.cbSize)?) };
                 let mut out = [MFT_OUTPUT_DATA_BUFFER { pSample: ManuallyDrop::new(own), ..Default::default() }];
                 let mut status = 0;
                 let result = self.mft.ProcessOutput(0, &mut out, &mut status);

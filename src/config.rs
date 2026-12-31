@@ -41,6 +41,8 @@ pub struct Config {
     pub last_serial: String,
     /// ip:port of a phone previously used over Wi-Fi.
     pub wifi: String,
+    /// Serial number of that phone. In another network, something else may answer at its address.
+    pub wifi_id: String,
     /// A phone was paired by QR code. adb finds those by searching the local network.
     pub paired: bool,
     /// Look for new versions of the app.
@@ -63,6 +65,7 @@ impl Default for Config {
             aspect: (1080, 2424),
             last_serial: String::new(),
             wifi: String::new(),
+            wifi_id: String::new(),
             paired: false,
             updates: true,
             notices: true,
@@ -117,6 +120,7 @@ impl Config {
                 }
                 "last_serial" => c.last_serial = v.into(),
                 "wifi" => c.wifi = v.into(),
+                "wifi_id" => c.wifi_id = v.into(),
                 "paired" => c.paired = v == "1",
                 "updates" => c.updates = v != "0",
                 "notices" => c.notices = v != "0",
@@ -129,7 +133,7 @@ impl Config {
 
     fn to_text(&self) -> String {
         let mut s = format!(
-            "quality={}\naudio={}\nscreen_off={}\ntopmost={}\nsize={}\naspect={},{}\nlast_serial={}\nwifi={}\npaired={}\nupdates={}\nnotices={}\ncareful={}\n",
+            "quality={}\naudio={}\nscreen_off={}\ntopmost={}\nsize={}\naspect={},{}\nlast_serial={}\nwifi={}\nwifi_id={}\npaired={}\nupdates={}\nnotices={}\ncareful={}\n",
             self.quality.name(),
             self.audio as u8,
             self.screen_off as u8,
@@ -139,6 +143,7 @@ impl Config {
             self.aspect.1,
             self.last_serial,
             self.wifi,
+            self.wifi_id,
             self.paired as u8,
             self.updates as u8,
             self.notices as u8,
@@ -172,6 +177,7 @@ mod tests {
             aspect: (720, 1600),
             last_serial: "ABC".into(),
             wifi: "192.168.1.7:5555".into(),
+            wifi_id: "4A1X".into(),
             paired: true,
             updates: false,
             notices: false,

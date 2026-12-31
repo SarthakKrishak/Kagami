@@ -141,7 +141,7 @@ mod tests {
     impl W {
         fn bits(&mut self, v: u32, n: u32) {
             for i in (0..n).rev() {
-                if self.1 % 8 == 0 {
+                if self.1.is_multiple_of(8) {
                     self.0.push(0);
                 }
                 *self.0.last_mut().unwrap() |= (((v >> i) & 1) as u8) << (7 - self.1 % 8);

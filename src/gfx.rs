@@ -4,7 +4,7 @@
 
 use crate::sps::ColorInfo;
 use windows::core::{Interface, Result};
-use windows::Win32::Foundation::{HMODULE, HWND, POINT};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::*;
@@ -138,7 +138,7 @@ const BACKDROP: u32 = 8;
 
 /// True when the graphics card was reset or its driver replaced: nothing can be drawn with this device any more.
 pub fn lost(e: &windows::core::Error) -> bool {
-    [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG].contains(&e.code())
+    [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG, D2DERR_RECREATE_TARGET].contains(&e.code())
 }
 
 /// Picks the low-power GPU, which on laptops is also the one wired to the screen.
@@ -385,14 +385,18 @@ impl Gfx {
         self.draw_video()
     }
 
-    pub fn show_video(&mut self, show: bool) {
-        if self.video_shown != show {
-            self.video_shown = show;
-            unsafe {
-                let _ = if show { self.video_visual.SetContent(&self.swapchain) } else { self.video_visual.SetContent(None) };
-            }
-            self.commit();
+    /// While a message covers the video, new pictures are kept but not drawn.
+    pub fn show_video(&mut self, show: bool) -> Result<()> {
+        if self.video_shown == show {
+            return Ok(());
         }
+        self.video_shown = show;
+        let drawn = self.draw_video(); // the newest picture, before it comes into sight
+        unsafe {
+            let _ = if show { self.video_visual.SetContent(&self.swapchain) } else { self.video_visual.SetContent(None) };
+        }
+        self.commit();
+        drawn
     }
 
     /// Forgets the last picture, once a phone has disconnected.
@@ -484,7 +488,7 @@ impl Gfx {
 
     fn draw_video(&mut self) -> Result<()> {
         let Some(p) = &self.picture else { return Ok(()) };
-        if self.paused || !p.filled || self.laid_out_for != self.video_size {
+        if self.paused || !self.video_shown || !p.filled || self.laid_out_for != self.video_size {
             return Ok(());
         }
         let (tw, th) = (p.size.0 as f32, p.size.1 as f32);
@@ -507,7 +511,7 @@ impl Gfx {
             }
             let c = &self.ctx;
             c.UpdateSubresource(&self.params, 0, None, &params as *const _ as _, 0, 0);
-            c.OMSetRenderTargets(Some(&[self.rtv.clone()]), None);
+            c.OMSetRenderTargets(Some(std::slice::from_ref(&self.rtv)), None);
             c.OMSetBlendState(None, None, u32::MAX);
             c.RSSetState(None);
             c.RSSetViewports(Some(&[D3D11_VIEWPORT { Width: ow, Height: oh, MaxDepth: 1.0, ..Default::default() }]));

@@ -5,7 +5,7 @@ audio, copy and paste, and move files both ways. Its notifications appear on the
 Full screen shows nothing but the phone's picture. Works over USB or Wi-Fi. Free, with no account,
 no ads and no cloud: everything stays between the PC and the phone. *Kagami* is Japanese for "mirror".
 
-**Version 1.3.0.** So far it has been tested with one real phone (Android 17, over Wi-Fi) and a simulated one, on Windows 11.
+**Version 1.3.1.** So far it has been tested with one real phone (Android 17, over Wi-Fi) and a simulated one, on Windows 11.
 New in this version: calls, getting files, and notifications. A normal phone call and copying a file have worked on the real
 phone. Notifications have only been tested with the simulated one.
 
@@ -93,6 +93,7 @@ moves the call to the PC.
 - The app goes online only to read [latest.txt](website/latest.txt) from its website and, if you click **Update now**, to
   download the new version. Turn that off with **Tell me about new versions** in the menu.
 - **Switch to Wi-Fi** uses adb's older network mode, which isn't encrypted. Use it only on a network you trust.
+  Kagami connects by itself only if the phone at that address has the same serial number as yours.
 
 ## Speed
 

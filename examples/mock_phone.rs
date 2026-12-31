@@ -3,10 +3,13 @@
 //!
 //!   cargo run --example mock_phone -- <port> <log file> [still|moving] [unauthorized] [unplugged] [clip] [notaps] [slow]
 //!       [noencoder] [nopicture] [silent] [garbage] [unreadable] [upright]
-//!       [call|appcall|deafcall|oldcall] [notices] [slowfiles] [nohelper]
+//!       [call|appcall|deafcall|oldcall] [notices] [slowfiles] [nohelper] [wifi] [stranger] [pushy]
 //!
 //! With "call" it rings two seconds after Kagami's helper starts; "appcall" is one that only its app can answer,
 //! "deafcall" one whose sound the phone doesn't give away after all, and "oldcall" one on a phone that says so at once.
+//!
+//! With "wifi" it is already reachable at its network address, and "stranger" is another phone at that address.
+//! "pushy" starts to talk although nobody asked for it.
 //!
 //! Then start Kagami with ANDROID_ADB_SERVER_PORT=<port>.
 
@@ -137,7 +140,9 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
     if let Some(at) = req.strip_prefix("shell:").and_then(|r| r.find("CLASSPATH=")) {
         let cmd = &req[6 + at + 10..];
         s.write_all(b"OKAY")?;
-        p.log(format!("SERVER {}{cmd}", if req.contains("kagami-turned") { "(upright first) " } else { "" }));
+        let upright = if req.contains("kagami-turned") { "(upright first) " } else { "" };
+        let copy = if req.contains("kagami-base.jar") { "(with a copy) " } else { "" };
+        p.log(format!("SERVER {upright}{copy}{cmd}"));
         if p.noencoder.load(Relaxed) && !cmd.contains("video_encoder=") {
             return s.write_all(b"[server] ERROR: Could not open video encoder\r\n");
         }
@@ -217,6 +222,7 @@ fn client(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
                 }
             }
         }
+        "exec:getprop ro.serialno" => s.write_all(if p.has("stranger") { b"STRANGER\n" } else { b"MOCK0001\n" }),
         "exec:screencap -p 2>/dev/null" => s.write_all(b"\x89PNG\r\n\x1a\nmock"),
         r if r.starts_with("shell:pm install") => s.write_all(b"Success\n"),
         r if r.starts_with("shell:ip ") => s.write_all(
@@ -342,6 +348,9 @@ fn helper(p: Arc<Phone>, mut s: TcpStream) -> io::Result<()> {
                 let _ = send(b'S', &[4, 1]);
             }
         });
+    }
+    if p.has("pushy") {
+        send(b'R', &48_000u32.to_be_bytes())?;
     }
     let (mut voice, mut loudest) = (0, 0);
     loop {
@@ -796,6 +805,7 @@ fn main() {
     // The user taps "Allow", or plugs the phone in, after a few seconds.
     p.unauthorized.store(args.iter().any(|a| a == "unauthorized"), Relaxed);
     p.unplugged.store(args.iter().any(|a| a == "unplugged"), Relaxed);
+    p.tcpip.store(args.iter().any(|a| a == "wifi"), Relaxed);
     let q = p.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_secs(6));

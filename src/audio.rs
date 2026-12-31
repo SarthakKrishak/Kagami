@@ -34,6 +34,15 @@ pub struct Player {
     stop: AtomicBool,
 }
 
+impl Queue {
+    /// Drops old silence beyond what is kept in hand. Otherwise all that follows would be late by that much.
+    fn skip_silence(&mut self) {
+        while self.frames.len() > TARGET as usize && self.frames.front() == Some(&[0, 0]) {
+            self.frames.pop_front();
+        }
+    }
+}
+
 impl Player {
     pub fn start(steady: bool) -> Arc<Player> {
         let p = Arc::new(Player { steady, ..Default::default() });
@@ -43,17 +52,19 @@ impl Player {
     }
 
     pub fn stop(&self) {
+        // Holding the queue makes sure that `run` is either asleep already or still about to look at `stop`.
+        let _queue = self.queue.lock().unwrap();
         self.stop.store(true, Ordering::Relaxed);
         self.wake.notify_all();
     }
 
     pub fn push(&self, pcm: &[u8]) {
-        self.add(pcm.chunks_exact(4).map(|f| [i16::from_le_bytes([f[0], f[1]]), i16::from_le_bytes([f[2], f[3]])]));
+        self.add(pcm.as_chunks::<4>().0.iter().map(|f| [i16::from_le_bytes([f[0], f[1]]), i16::from_le_bytes([f[2], f[3]])]));
     }
 
     /// One voice, for both sides.
     pub fn push_mono(&self, pcm: &[u8]) {
-        self.add(pcm.chunks_exact(2).map(|f| [i16::from_le_bytes([f[0], f[1]]); 2]));
+        self.add(pcm.as_chunks::<2>().0.iter().map(|f| [i16::from_le_bytes([f[0], f[1]]); 2]));
     }
 
     fn add(&self, frames: impl Iterator<Item = Stereo>) {
@@ -138,6 +149,7 @@ impl Player {
             let capacity = client.GetBufferSize()?;
             let render: IAudioRenderClient = client.GetService()?;
             client.Start()?;
+            self.queue.lock().unwrap().skip_silence();
 
             let mut mixer = Resampler::default();
             let mut checked = Instant::now();
@@ -245,6 +257,32 @@ mod tests {
             r.fill(&mut q, &mut out);
             assert!(!r.starved, "dropout at tick {tick}");
             assert!(q.len() < MAX_QUEUED, "queue grew to {} at tick {tick}", q.len());
+        }
+    }
+
+    #[test]
+    fn sound_after_silence_is_not_late() {
+        let queue = |silent: usize, loud: usize| {
+            let mut q = Queue { frames: vec![[0, 0]; silent].into(), silent_run: 0 };
+            q.frames.extend(vec![[5, 5]; loud]);
+            q.skip_silence();
+            (q.frames.len(), q.frames.iter().filter(|f| **f == [5, 5]).count())
+        };
+        assert_eq!(queue(8000, 1024), (TARGET as usize, 1024));
+        assert_eq!(queue(1000, 5000), (5000, 5000), "sound itself is never dropped");
+        assert_eq!(queue(1000, 0), (1000, 0));
+    }
+
+    #[test]
+    fn stopping_always_ends_the_player() {
+        for _ in 0..200 {
+            let p = Player::start(false);
+            p.stop();
+            let begin = Instant::now();
+            while Arc::strong_count(&p) > 1 {
+                assert!(begin.elapsed().as_secs() < 5, "still running");
+                std::thread::yield_now();
+            }
         }
     }
 

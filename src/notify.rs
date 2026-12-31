@@ -236,18 +236,22 @@ impl Bell {
         NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: self.hwnd, uID: 1, ..Default::default() }
     }
 
+    unsafe fn add(&mut self, icon: HICON) {
+        let mut d = self.data();
+        d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
+        d.uCallbackMessage = WM_TRAY;
+        d.hIcon = icon;
+        fill(&mut d.szTip, "Kagami");
+        self.shown = Shell_NotifyIconW(NIM_ADD, &d).as_bool();
+        d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        let _ = Shell_NotifyIconW(NIM_SETVERSION, &d);
+    }
+
     /// `icon` is a PNG file's content, or empty.
     pub fn show(&mut self, icon_of_app: HICON, title: &str, text: &str, icon: &[u8]) {
         unsafe {
             if !self.shown {
-                let mut d = self.data();
-                d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP;
-                d.uCallbackMessage = WM_TRAY;
-                d.hIcon = icon_of_app;
-                fill(&mut d.szTip, "Kagami");
-                self.shown = Shell_NotifyIconW(NIM_ADD, &d).as_bool();
-                d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-                let _ = Shell_NotifyIconW(NIM_SETVERSION, &d);
+                self.add(icon_of_app);
             }
             let mut d = self.data();
             d.uFlags = NIF_INFO;
@@ -258,7 +262,11 @@ impl Bell {
             let picture = if icon.is_empty() { None } else { CreateIconFromResourceEx(icon, true, 0x0003_0000, size, size, LR_DEFAULTCOLOR).ok() };
             d.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME;
             d.hBalloonIcon = picture.unwrap_or(icon_of_app);
-            let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+            // The taskbar forgets its icons when Explorer restarts.
+            if !Shell_NotifyIconW(NIM_MODIFY, &d).as_bool() {
+                self.add(icon_of_app);
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+            }
             if let Some(p) = picture {
                 let _ = DestroyIcon(p);
             }
